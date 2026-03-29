@@ -1,0 +1,1073 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GlossVis Interactive Viewer</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            /* Core Theme Colors - Deep Dark Academic */
+            --bg-base: #0f111a;
+            --bg-panel: #161822;
+            --bg-surface: #1f2233;
+            --bg-surface-hover: #2a2e45;
+            --border-subtle: rgba(255, 255, 255, 0.08);
+            --border-muted: rgba(255, 255, 255, 0.15);
+            /* Text Colors */
+            --text-primary: #f4f4f5;
+            --text-secondary: #a1a1aa;
+            --text-muted: #71717a;
+            /* Confidence Colors (Strict requirements) */
+            --color-high: #10b981;    /* Green = Author-defined/Deterministic */
+            --color-medium: #f59e0b;  /* Orange = Model-inferred/RAG */
+            --color-low: #ef4444;     /* Red = Uncertain */
+            /* Layer Colors */
+            --color-citation: #3b82f6;
+            --color-abbr: #10b981;
+            --color-symbol: #f59e0b;
+        }
+
+        * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Inter', -apple-system, sans-serif; }
+
+        body {
+            background: var(--bg-base);
+            color: var(--text-primary);
+            overflow: hidden;
+        }
+
+        /* ── Scrollbars ── */
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.15); border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.25); }
+
+        /* ── Header ── */
+        .header {
+            background: rgba(15, 17, 26, 0.85);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border-bottom: 1px solid var(--border-subtle);
+            padding: 16px 32px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            z-index: 100;
+            position: relative;
+        }
+        .header-title-area { display: flex; flex-direction: column; gap: 4px; }
+        .header h1 { 
+            font-size: 20px; 
+            font-weight: 700; 
+            letter-spacing: 0.5px; 
+            background: linear-gradient(90deg, #fff, #a1a1aa); 
+            -webkit-background-clip: text; 
+            background-clip: text;
+            -webkit-text-fill-color: transparent; 
+        }
+        .header .subtitle { font-size: 13px; color: var(--text-secondary); }
+        
+        .header-stats { display: flex; gap: 24px; align-items: center; }
+        .hstat { text-align: center; }
+        .hstat-val { font-size: 20px; font-weight: 700; color: var(--text-primary); }
+        .hstat-lab { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 1px; margin-top: 2px;}
+
+        .layout {
+            display: flex;
+            height: calc(100vh - 73px);
+        }
+
+        /* ── Paper Selector Panel ── */
+        .paper-panel {
+            width: 240px;
+            min-width: 240px;
+            background: var(--bg-panel);
+            border-right: 1px solid var(--border-subtle);
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            transition: width 0.3s cubic-bezier(0.16, 1, 0.3, 1), min-width 0.3s;
+        }
+        .paper-panel.collapsed { width: 48px; min-width: 48px; }
+        .paper-panel.collapsed .paper-search,
+        .paper-panel.collapsed .paper-list,
+        .paper-panel.collapsed .panel-title-text { display: none; }
+        .paper-panel-title {
+            display: flex; align-items: center; justify-content: space-between;
+            font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 1.2px;
+            color: var(--text-muted); padding: 20px 16px 12px;
+        }
+        .paper-panel.collapsed .paper-panel-title { padding: 20px 0 12px; justify-content: center; }
+        .toggle-papers-btn {
+            background: none; border: none; color: var(--text-secondary); cursor: pointer;
+            font-size: 16px; padding: 4px; border-radius: 6px; transition: all 0.2s;
+            display: flex; align-items: center; justify-content: center;
+        }
+        .toggle-papers-btn:hover { background: var(--bg-surface); color: var(--text-primary); }
+        .paper-panel.collapsed .toggle-papers-btn { transform: scaleX(-1); }
+        .paper-search {
+            margin: 0 16px 16px; padding: 10px 14px;
+            background: var(--bg-base); border: 1px solid var(--border-subtle);
+            border-radius: 8px; color: var(--text-primary); font-size: 13px; outline: none;
+            width: calc(100% - 32px); transition: border-color 0.2s;
+        }
+        .paper-search:focus { border-color: var(--text-secondary); }
+        .paper-search::placeholder { color: var(--text-muted); }
+        
+        .paper-list { flex: 1; overflow-y: auto; padding: 0 12px 16px; }
+        .paper-item {
+            padding: 10px 12px; border-radius: 8px; cursor: pointer;
+            font-size: 13px; color: var(--text-secondary);
+            transition: all 0.2s ease;
+            display: flex; align-items: center; gap: 10px;
+            margin-bottom: 4px;
+        }
+        .paper-item:hover { background: var(--bg-surface); color: var(--text-primary); transform: translateX(2px); }
+        .paper-item.active { background: var(--bg-surface-hover); color: #fff; font-weight: 500; border-left: 3px solid #3b82f6; }
+        .paper-item .paper-num { font-size: 11px; color: var(--text-muted); min-width: 24px; font-weight: 600; }
+
+        /* ── Annotation Sidebar ── */
+        .sidebar {
+            width: 360px; min-width: 360px;
+            background: var(--bg-panel);
+            border-right: 1px solid var(--border-subtle);
+            display: flex; flex-direction: column; overflow: hidden;
+            box-shadow: 4px 0 24px rgba(0,0,0,0.2);
+            z-index: 10;
+        }
+
+        .sidebar-controls { padding: 20px 24px; border-bottom: 1px solid var(--border-subtle); flex-shrink: 0; }
+        .section-title {
+            font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 1.2px;
+            color: var(--text-muted); margin-bottom: 12px; margin-top: 20px;
+        }
+        .section-title:first-child { margin-top: 0; }
+
+        .layer-toggle {
+            display: flex; align-items: center; padding: 8px 12px;
+            border-radius: 8px; margin-bottom: 6px; cursor: pointer;
+            transition: background 0.2s;
+            border: 1px solid transparent;
+        }
+        .layer-toggle:hover { background: var(--bg-surface); border-color: var(--border-subtle); }
+        .layer-toggle input { 
+            margin-right: 12px; cursor: pointer; 
+            width: 16px; height: 16px; accent-color: #3b82f6; 
+        }
+        .layer-toggle label { flex: 1; font-size: 14px; font-weight: 500; cursor: pointer; color: var(--text-primary); }
+        .layer-count {
+            font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 12px;
+        }
+        .lc-citation  { background: rgba(59, 130, 246, 0.15); color: var(--color-citation); }
+        .lc-abbr      { background: rgba(16, 185, 129, 0.15); color: var(--color-abbr); }
+        .lc-symbol    { background: rgba(245, 158, 11, 0.15); color: var(--color-symbol); }
+
+        .conf-row { display: flex; gap: 8px; margin-top: 8px; }
+        .conf-btn {
+            flex: 1; padding: 8px 0;
+            border: 1px solid var(--border-muted); border-radius: 6px;
+            font-size: 12px; font-weight: 600; cursor: pointer;
+            background: var(--bg-base); color: var(--text-secondary);
+            transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+        .conf-btn:hover { background: var(--bg-surface); color: var(--text-primary); }
+        
+        /* Strict Confidence Enforcement */
+        .conf-btn.active-all    { border-color: var(--text-secondary); background: var(--text-secondary); color: var(--bg-base); }
+        .conf-btn[data-level="HIGH"]:hover { border-color: var(--color-high); color: var(--color-high); }
+        .conf-btn.active-high   { border-color: var(--color-high); background: rgba(16, 185, 129, 0.15); color: var(--color-high); }
+        
+        .conf-btn[data-level="MEDIUM"]:hover { border-color: var(--color-medium); color: var(--color-medium); }
+        .conf-btn.active-medium { border-color: var(--color-medium); background: rgba(245, 158, 11, 0.15); color: var(--color-medium); }
+
+        .search-input {
+            width: 100%; padding: 10px 14px;
+            background: var(--bg-base); border: 1px solid var(--border-subtle);
+            border-radius: 8px; font-size: 13px; color: var(--text-primary);
+            margin-top: 8px; outline: none; transition: border-color 0.2s;
+        }
+        .search-input:focus { border-color: var(--text-secondary); }
+        .search-input::placeholder { color: var(--text-muted); }
+
+        .ann-list { flex: 1; overflow-y: auto; padding: 16px 24px; display: flex; flex-direction: column; gap: 12px; }
+        
+        /* ── Annotation Cards ── */
+        .ann-item {
+            flex-shrink: 0;
+            padding: 14px 16px;
+            border-radius: 10px;
+            background: var(--bg-surface);
+            border: 1px solid var(--border-subtle);
+            cursor: pointer;
+            position: relative;
+            overflow: hidden;
+            transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+        .ann-item::before {
+            content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 4px;
+        }
+        .ann-item:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 8px 16px rgba(0,0,0,0.3);
+            border-color: var(--border-muted);
+            background: var(--bg-surface-hover);
+        }
+        
+        .ann-item.conf-HIGH::before   { background: var(--color-high); }
+        .ann-item.conf-MEDIUM::before { background: var(--color-medium); }
+        .ann-item.conf-LOW::before    { background: var(--color-low); }
+
+        .ann-term {
+            font-weight: 700; font-size: 14px; color: var(--text-primary);
+            display: flex; align-items: flex-start; gap: 8px; line-height: 1.4;
+        }
+        .ann-term .conf-dot { 
+            width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; margin-top: 5px; 
+            box-shadow: 0 0 8px currentColor;
+        }
+        .conf-dot-HIGH   { background: var(--color-high); color: var(--color-high); }
+        .conf-dot-MEDIUM { background: var(--color-medium); color: var(--color-medium); }
+        .conf-dot-LOW    { background: var(--color-low); color: var(--color-low); }
+
+        .ann-def  { font-size: 13px; color: var(--text-secondary); margin-top: 8px; line-height: 1.5; }
+        .ann-meta { 
+            font-size: 11px; color: var(--text-muted); margin-top: 12px; 
+            display: flex; gap: 12px; align-items: center; border-top: 1px solid var(--border-subtle); padding-top: 8px;
+        }
+        .ann-badge {
+            background: var(--bg-base); padding: 2px 8px; border-radius: 12px; font-weight: 600; font-size: 10px;
+        }
+
+        .empty-msg { padding: 40px 20px; text-align: center; color: var(--text-muted); font-size: 14px; font-style: italic; }
+
+        /* ── PDF viewer ── */
+        .pdf-area { flex: 1; display: flex; flex-direction: column; overflow: hidden; position: relative; background: #e5e7eb; }
+
+        .pdf-toolbar {
+            background: rgba(31, 34, 51, 0.95);
+            backdrop-filter: blur(12px);
+            border-bottom: 1px solid var(--border-subtle);
+            padding: 12px 24px;
+            display: flex; align-items: center; gap: 16px; flex-shrink: 0;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+            z-index: 10;
+        }
+        .pdf-toolbar button {
+            background: var(--bg-base); color: var(--text-primary); border: 1px solid var(--border-muted);
+            padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 500;
+            transition: all 0.2s;
+        }
+        .pdf-toolbar button:hover:not(:disabled) { background: var(--bg-surface-hover); border-color: var(--text-secondary); }
+        .pdf-toolbar button:disabled { opacity: 0.4; cursor: not-allowed; }
+        
+        .page-info { font-size: 13px; min-width: 90px; text-align: center; font-weight: 500; color: var(--text-secondary); }
+        .zoom-btn { padding: 6px 12px !important; font-size: 16px !important; line-height: 1; }
+        .current-paper-label {
+            margin-left: auto; font-size: 12px; color: var(--text-muted);
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 200px; font-family: monospace;
+        }
+
+        .pdf-scroll {
+            flex: 1; overflow: auto; text-align: center; padding: 32px;
+            background: radial-gradient(circle at center, #d1d5db 0%, #9ca3af 100%);
+        }
+        #pdf-canvas { 
+            box-shadow: 0 12px 32px rgba(0,0,0,0.3), 0 0 0 1px rgba(0,0,0,0.05); 
+            display: inline-block; vertical-align: top; border-radius: 4px;
+        }
+
+        /* ── Legend ── */
+        .legend {
+            background: rgba(31, 34, 51, 0.95);
+            backdrop-filter: blur(8px);
+            border-top: 1px solid var(--border-subtle);
+            padding: 12px 24px;
+            display: flex; align-items: center; gap: 24px; flex-shrink: 0;
+            z-index: 10;
+        }
+        .legend-title { font-size: 11px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 1px; }
+        .legend-item { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); font-weight: 500; }
+        .legend-dot { width: 10px; height: 10px; border-radius: 50%; box-shadow: 0 0 6px currentColor; }
+        .leg-high { background: var(--color-high); color: var(--color-high); }
+        .leg-medium { background: var(--color-medium); color: var(--color-medium); }
+        .leg-low { background: var(--color-low); color: var(--color-low); }
+
+        /* Loading overlay */
+        #loading-overlay {
+            display: none; position: absolute; inset: 0;
+            background: rgba(15, 17, 26, 0.7); backdrop-filter: blur(4px);
+            align-items: center; justify-content: center; z-index: 50;
+        }
+        #loading-overlay.visible { display: flex; }
+        
+        .spinner {
+            width: 48px; height: 48px;
+            border: 4px solid var(--border-muted);
+            border-top-color: #3b82f6;
+            border-radius: 50%;
+            animation: spin 0.8s cubic-bezier(0.6, 0.2, 0.4, 0.8) infinite;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+
+        /* ── Upload Modal ── */
+        .modal-overlay {
+            display: none; position: fixed; inset: 0; z-index: 200;
+            background: rgba(10, 12, 20, 0.85); backdrop-filter: blur(8px);
+            align-items: center; justify-content: center;
+        }
+        .modal-overlay.visible { display: flex; }
+        .modal-box {
+            background: var(--bg-panel); border: 1px solid var(--border-muted);
+            border-radius: 16px; padding: 32px 36px; width: 520px; max-width: 92vw;
+            box-shadow: 0 24px 64px rgba(0,0,0,0.5);
+        }
+        .modal-title { font-size: 18px; font-weight: 700; margin-bottom: 4px; }
+        .modal-sub { font-size: 13px; color: var(--text-muted); margin-bottom: 24px; }
+        .modal-close {
+            float: right; background: none; border: none; color: var(--text-muted);
+            font-size: 22px; cursor: pointer; padding: 4px 8px; border-radius: 6px;
+            transition: all 0.2s;
+        }
+        .modal-close:hover { color: var(--text-primary); background: var(--bg-surface); }
+
+        .drop-zone {
+            border: 2px dashed var(--border-muted); border-radius: 12px;
+            padding: 48px 24px; text-align: center; cursor: pointer;
+            transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+            background: var(--bg-base); position: relative;
+        }
+        .drop-zone:hover, .drop-zone.drag-over {
+            border-color: #3b82f6; background: rgba(59, 130, 246, 0.06);
+        }
+        .drop-zone.drag-over { transform: scale(1.01); }
+        .drop-zone .drop-icon { font-size: 40px; margin-bottom: 12px; opacity: 0.5; }
+        .drop-zone .drop-text { font-size: 14px; color: var(--text-secondary); }
+        .drop-zone .drop-hint { font-size: 12px; color: var(--text-muted); margin-top: 6px; }
+        .drop-zone .file-input { display: none; }
+        .drop-zone .selected-file {
+            margin-top: 14px; padding: 10px 14px; background: rgba(59,130,246,0.1);
+            border-radius: 8px; font-size: 13px; color: #60a5fa; font-weight: 500;
+            display: none; align-items: center; gap: 8px; justify-content: center;
+        }
+        .drop-zone .selected-file.visible { display: flex; }
+
+        .llm-options {
+            margin-top: 20px; display: flex; gap: 10px;
+        }
+        .llm-opt {
+            flex: 1; padding: 14px; border: 1px solid var(--border-subtle);
+            border-radius: 10px; cursor: pointer; transition: all 0.2s;
+            text-align: center; background: var(--bg-base);
+        }
+        .llm-opt:hover { border-color: var(--border-muted); background: var(--bg-surface); }
+        .llm-opt.selected { border-color: #3b82f6; background: rgba(59,130,246,0.08); }
+        .llm-opt input { display: none; }
+        .llm-opt-title { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+        .llm-opt-desc { font-size: 11px; color: var(--text-muted); margin-top: 4px; }
+
+        /* ── Model selector dropdown ── */
+        .model-selector-row {
+            margin-top: 12px; display: none;
+        }
+        .model-selector-row.visible { display: block; }
+        .model-selector-label {
+            font-size: 11px; font-weight: 600; color: var(--text-muted);
+            text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 6px;
+        }
+        .model-selector-trigger {
+            width: 100%; padding: 10px 14px; background: var(--bg-base);
+            border: 1px solid var(--border-subtle); border-radius: 8px;
+            color: var(--text-primary); font-size: 13px; cursor: pointer;
+            display: flex; align-items: center; justify-content: space-between;
+            transition: all 0.2s;
+        }
+        .model-selector-trigger:hover { border-color: var(--border-muted); background: var(--bg-surface); }
+        .model-selector-trigger.open { border-color: #3b82f6; border-radius: 8px 8px 0 0; }
+        .model-selector-trigger .trigger-model { font-weight: 500; }
+        .model-selector-trigger .trigger-meta { font-size: 11px; color: var(--text-muted); }
+        .model-selector-trigger .trigger-arrow {
+            font-size: 11px; color: var(--text-muted); transition: transform 0.2s;
+        }
+        .model-selector-trigger.open .trigger-arrow { transform: rotate(180deg); }
+        .model-dropdown {
+            display: none; position: absolute; left: 0; right: 0; top: 100%;
+            background: var(--bg-panel); border: 1px solid #3b82f6; border-top: none;
+            border-radius: 0 0 8px 8px; max-height: 200px; overflow-y: auto;
+            z-index: 10; box-shadow: 0 12px 32px rgba(0,0,0,0.4);
+        }
+        .model-dropdown.open { display: block; }
+        .model-dropdown-item {
+            padding: 10px 14px; cursor: pointer; transition: all 0.15s;
+            display: flex; align-items: center; justify-content: space-between;
+            border-bottom: 1px solid var(--border-subtle);
+        }
+        .model-dropdown-item:last-child { border-bottom: none; }
+        .model-dropdown-item:hover { background: var(--bg-surface-hover); }
+        .model-dropdown-item.active { background: rgba(59,130,246,0.1); }
+        .model-dropdown-item .model-name {
+            font-size: 13px; font-weight: 500; color: var(--text-primary);
+        }
+        .model-dropdown-item .model-info {
+            font-size: 11px; color: var(--text-muted); display: flex; gap: 8px;
+        }
+        .model-dropdown-empty {
+            padding: 16px 14px; text-align: center; font-size: 12px;
+            color: var(--text-muted); font-style: italic;
+        }
+        .model-selector-wrap { position: relative; }
+        .ollama-status {
+            font-size: 11px; margin-top: 6px; display: flex; align-items: center; gap: 6px;
+        }
+        .ollama-status .status-dot {
+            width: 7px; height: 7px; border-radius: 50%; display: inline-block;
+        }
+        .ollama-status.online .status-dot { background: var(--color-high); box-shadow: 0 0 6px var(--color-high); }
+        .ollama-status.offline .status-dot { background: var(--color-low); box-shadow: 0 0 6px var(--color-low); }
+        .ollama-status.online { color: var(--color-high); }
+        .ollama-status.offline { color: var(--color-low); }
+
+        .api-key-row {
+            margin-top: 12px; display: none;
+        }
+        .api-key-row.visible { display: block; }
+        .api-key-input {
+            width: 100%; padding: 10px 14px; background: var(--bg-base);
+            border: 1px solid var(--border-subtle); border-radius: 8px;
+            color: var(--text-primary); font-size: 13px; outline: none;
+        }
+        .api-key-input:focus { border-color: #3b82f6; }
+
+        .modal-actions { margin-top: 24px; display: flex; gap: 10px; justify-content: flex-end; }
+        .btn-process {
+            padding: 10px 28px; border: none; border-radius: 8px;
+            font-size: 14px; font-weight: 600; cursor: pointer;
+            background: linear-gradient(135deg, #3b82f6, #2563eb);
+            color: #fff; transition: all 0.2s; box-shadow: 0 4px 12px rgba(59,130,246,0.3);
+        }
+        .btn-process:hover { transform: translateY(-1px); box-shadow: 0 6px 20px rgba(59,130,246,0.4); }
+        .btn-process:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
+        .btn-cancel {
+            padding: 10px 20px; border: 1px solid var(--border-muted); border-radius: 8px;
+            background: var(--bg-surface); color: var(--text-secondary); font-size: 14px;
+            cursor: pointer; transition: all 0.2s;
+        }
+        .btn-cancel:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
+
+        /* ── Processing overlay ── */
+        .process-overlay {
+            display: none; position: fixed; inset: 0; z-index: 250;
+            background: rgba(10, 12, 20, 0.92); backdrop-filter: blur(12px);
+            align-items: center; justify-content: center; flex-direction: column; gap: 20px;
+        }
+        .process-overlay.visible { display: flex; }
+        .process-card {
+            background: var(--bg-panel); border: 1px solid var(--border-muted);
+            border-radius: 16px; padding: 36px 44px; text-align: center; width: 460px; max-width: 90vw;
+        }
+        .process-step { font-size: 15px; font-weight: 600; color: var(--text-primary); margin-bottom: 16px; }
+        .process-bar-bg {
+            height: 8px; background: var(--bg-base); border-radius: 4px; overflow: hidden;
+        }
+        .process-bar-fill {
+            height: 100%; width: 0%; border-radius: 4px;
+            background: linear-gradient(90deg, #3b82f6, #8b5cf6);
+            transition: width 0.4s ease;
+        }
+        .process-pct { font-size: 12px; color: var(--text-muted); margin-top: 8px; }
+
+        /* ── Upload button in paper panel ── */
+        .upload-btn {
+            margin: 0 12px 12px; padding: 10px 0; border: 1px dashed var(--border-muted);
+            border-radius: 8px; background: var(--bg-base); color: var(--text-secondary);
+            font-size: 13px; font-weight: 500; cursor: pointer; transition: all 0.2s;
+            display: flex; align-items: center; justify-content: center; gap: 8px;
+        }
+        .upload-btn:hover { border-color: #3b82f6; color: #60a5fa; background: rgba(59,130,246,0.06); }
+        .paper-panel.collapsed .upload-btn span { display: none; }
+        .paper-panel.collapsed .upload-btn { margin: 0 8px 12px; padding: 10px 0; }
+    </style>
+</head>
+<body>
+
+    <div class="header">
+        <div class="header-title-area">
+            <h1>GlossVis Viewer</h1>
+            <div class="subtitle">{{ paper_count }} annotated paper{% if paper_count != 1 %}s{% endif %} loaded</div>
+        </div>
+        <div class="header-stats">
+            <div class="hstat">
+                <div class="hstat-val" id="hstat-total">—</div>
+                <div class="hstat-lab">Annotations</div>
+            </div>
+            <div class="hstat">
+                <div class="hstat-val" id="hstat-cit">—</div>
+                <div class="hstat-lab">Citations</div>
+            </div>
+            <div class="hstat">
+                <div class="hstat-val" id="hstat-abb">—</div>
+                <div class="hstat-lab">Abbrevs</div>
+            </div>
+            <div class="hstat">
+                <div class="hstat-val" id="hstat-sym">—</div>
+                <div class="hstat-lab">Symbols</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="layout">
+
+        <!-- Paper selector panel -->
+        <div class="paper-panel" id="paper-panel">
+            <div class="paper-panel-title">
+                <span class="panel-title-text">Library</span>
+                <button class="toggle-papers-btn" onclick="togglePapers()" title="Toggle Library">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+                </button>
+            </div>
+            <input type="text" class="paper-search" id="paper-search" placeholder="Search papers…">
+            <button class="upload-btn" onclick="openUploadModal()" title="Process New PDF">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                <span>Process New PDF</span>
+            </button>
+            <div class="paper-list" id="paper-list">
+                <div class="empty-msg">Loading…</div>
+            </div>
+        </div>
+
+        <!-- Annotation sidebar -->
+        <div class="sidebar">
+            <div class="sidebar-controls">
+                <div class="section-title">Extraction Layers</div>
+                <div class="layer-toggle">
+                    <input type="checkbox" id="show-citations" checked>
+                    <label for="show-citations">Citations</label>
+                    <span class="layer-count lc-citation" id="cnt-citations">0</span>
+                </div>
+                <div class="layer-toggle">
+                    <input type="checkbox" id="show-abbreviations" checked>
+                    <label for="show-abbreviations">Abbreviations</label>
+                    <span class="layer-count lc-abbr" id="cnt-abbreviations">0</span>
+                </div>
+                <div class="layer-toggle">
+                    <input type="checkbox" id="show-symbols" checked>
+                    <label for="show-symbols">Symbols</label>
+                    <span class="layer-count lc-symbol" id="cnt-symbols">0</span>
+                </div>
+
+                <div class="section-title">Confidence Filter</div>
+                <div class="conf-row">
+                    <button class="conf-btn active-all" data-level="ALL">All</button>
+                    <button class="conf-btn" data-level="HIGH">● High</button>
+                    <button class="conf-btn" data-level="MEDIUM">≈ Medium</button>
+                </div>
+
+                <div class="section-title">Explore</div>
+                <input type="text" class="search-input" id="search-input" placeholder="Search terms or definitions…">
+            </div>
+
+            <div class="ann-list" id="ann-list">
+                <div class="empty-msg">Select a paper to initialize GlossVis.</div>
+            </div>
+        </div>
+
+        <!-- PDF viewer -->
+        <div class="pdf-area" style="position:relative;">
+            <div id="loading-overlay">
+                <div class="spinner"></div>
+            </div>
+            <div class="pdf-toolbar">
+                <button id="btn-prev" onclick="changePage(-1)" disabled>&#8592; Prev</button>
+                <span class="page-info" id="page-info">Page — / —</span>
+                <button id="btn-next" onclick="changePage(1)" disabled>Next &#8594;</button>
+                
+                <div style="width: 1px; height: 24px; background: rgba(255,255,255,0.1); margin: 0 8px;"></div>
+                
+                <button class="zoom-btn" onclick="zoom(-0.25)">−</button>
+                <span id="zoom-label" style="font-size:13px; font-weight: 500; min-width:48px; text-align:center; color: var(--text-secondary);">150%</span>
+                <button class="zoom-btn" onclick="zoom(+0.25)">+</button>
+                
+                <span class="current-paper-label" id="current-paper-label">No manuscript loaded</span>
+            </div>
+            
+            <div class="pdf-scroll">
+                <canvas id="pdf-canvas"></canvas>
+            </div>
+            
+            <div class="legend">
+                <span class="legend-title">GLOSSVIS Visual Encoding</span>
+                <div class="legend-item"><div class="legend-dot leg-high"></div> Author-Defined (Deterministic)</div>
+                <div class="legend-item"><div class="legend-dot leg-medium"></div> Model-Inferred (RAG/SLM)</div>
+                <div class="legend-item"><div class="legend-dot leg-low"></div> Uncertain / Low Conf</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Upload Modal -->
+    <div class="modal-overlay" id="upload-modal">
+        <div class="modal-box">
+            <button class="modal-close" onclick="closeUploadModal()">&times;</button>
+            <div class="modal-title">Process New PDF</div>
+            <div class="modal-sub">Drop a research paper PDF to annotate it with GlossVis</div>
+
+            <div class="drop-zone" id="drop-zone">
+                <div class="drop-icon">📄</div>
+                <div class="drop-text">Drag & drop your PDF here</div>
+                <div class="drop-hint">or click to browse</div>
+                <input type="file" class="file-input" id="file-input" accept=".pdf">
+                <div class="selected-file" id="selected-file">
+                    <span id="selected-name"></span>
+                </div>
+            </div>
+
+            <div class="section-title" style="margin-top:20px">Inference Backend</div>
+            <div class="llm-options">
+                <label class="llm-opt selected" id="opt-local" onclick="selectLLM('local')">
+                    <input type="radio" name="llm" value="local" checked>
+                    <div class="llm-opt-title">🖥️ Local Ollama</div>
+                    <div class="llm-opt-desc" id="local-model-label">Free &middot; gemma3:4b</div>
+                </label>
+                <label class="llm-opt" id="opt-api" onclick="selectLLM('api')">
+                    <input type="radio" name="llm" value="api">
+                    <div class="llm-opt-title">☁️ GROQ API</div>
+                    <div class="llm-opt-desc">Fast cloud inference</div>
+                </label>
+            </div>
+            <div class="model-selector-row" id="model-selector-row">
+                <div class="model-selector-label">Select Ollama Model</div>
+                <div class="model-selector-wrap">
+                    <div class="model-selector-trigger" id="model-trigger" onclick="toggleModelDropdown()">
+                        <span><span class="trigger-model" id="trigger-model-name">gemma3:4b</span> <span class="trigger-meta" id="trigger-model-meta"></span></span>
+                        <span class="trigger-arrow">▼</span>
+                    </div>
+                    <div class="model-dropdown" id="model-dropdown"></div>
+                </div>
+                <div class="ollama-status" id="ollama-status"></div>
+            </div>
+            <div class="api-key-row" id="api-key-row">
+                <input type="password" class="api-key-input" id="api-key-input" placeholder="Enter GROQ API key…" value="{{ saved_api_key }}">
+            </div>
+
+            <div class="modal-actions">
+                <button class="btn-cancel" onclick="closeUploadModal()">Cancel</button>
+                <button class="btn-process" id="btn-start-process" disabled onclick="startProcessing()">Start Processing</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Processing progress overlay -->
+    <div class="process-overlay" id="process-overlay">
+        <div class="process-card">
+            <div class="spinner" style="margin:0 auto 20px"></div>
+            <div class="process-step" id="process-step">Initializing…</div>
+            <div class="process-bar-bg"><div class="process-bar-fill" id="process-bar"></div></div>
+            <div class="process-pct" id="process-pct">0%</div>
+        </div>
+    </div>
+
+    <!-- PDF.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script>
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+        let pdfDoc = null, currentPage = 1, totalPages = 1, scale = 1.5;
+        let allAnnotations = { citations: [], abbreviations: [], symbols: [] };
+        let activeConfFilter = 'ALL', currentStem = '', allPapers = [];
+
+        function showLoading(on) {
+            document.getElementById('loading-overlay').classList.toggle('visible', on);
+        }
+
+        async function loadPaperList() {
+            try {
+                const r = await fetch('/api/papers');
+                allPapers = await r.json();
+                renderPaperList(allPapers);
+                if (allPapers.length > 0) {
+                    const initial = '{{ initial_pdf }}';
+                    const match = allPapers.find(p => p.filename === initial) || allPapers[0];
+                    selectPaper(match.stem, match.filename);
+                }
+            } catch (e) {
+                document.getElementById('paper-list').innerHTML = '<div class="empty-msg" style="color:var(--color-low)">Failed to connect to corpus.</div>';
+            }
+        }
+
+        function renderPaperList(papers) {
+            const list = document.getElementById('paper-list');
+            list.innerHTML = '';
+            papers.forEach(p => {
+                const item = document.createElement('div');
+                item.className = 'paper-item' + (p.stem === currentStem ? ' active' : '');
+                item.dataset.stem = p.stem; item.dataset.filename = p.filename;
+                item.innerHTML = `<span class="paper-num">${p.stem}</span><span>${p.filename}</span>`;
+                item.addEventListener('click', () => selectPaper(p.stem, p.filename));
+                list.appendChild(item);
+            });
+        }
+
+        document.getElementById('paper-search').addEventListener('input', e => {
+            const q = e.target.value.toLowerCase();
+            const filtered = q ? allPapers.filter(p => p.filename.toLowerCase().includes(q) || p.stem.includes(q)) : allPapers;
+            renderPaperList(filtered);
+        });
+
+        async function selectPaper(stem, filename) {
+            if (stem === currentStem) return;
+            currentStem = stem;
+            document.querySelectorAll('.paper-item').forEach(el => el.classList.toggle('active', el.dataset.stem === stem));
+            document.getElementById('current-paper-label').textContent = filename;
+            showLoading(true);
+            await Promise.all([loadPDF(filename), loadAnnotations(stem)]);
+            showLoading(false);
+        }
+
+        async function loadPDF(filename) {
+            try {
+                pdfDoc = await pdfjsLib.getDocument(`/pdf/${encodeURIComponent(filename)}`).promise;
+                totalPages = pdfDoc.numPages; currentPage = 1;
+                document.getElementById('btn-next').disabled = totalPages <= 1;
+                document.getElementById('btn-prev').disabled = true;
+                renderPage(currentPage);
+            } catch (e) {
+                console.error('PDF load failed:', e);
+            }
+        }
+
+        async function renderPage(num) {
+            if (!pdfDoc) return;
+            currentPage = Math.max(1, Math.min(num, totalPages));
+            document.getElementById('page-info').textContent = `Page ${currentPage} / ${totalPages}`;
+            document.getElementById('btn-prev').disabled = currentPage <= 1;
+            document.getElementById('btn-next').disabled = currentPage >= totalPages;
+            document.getElementById('zoom-label').textContent = Math.round(scale * 100) + '%';
+
+            const page = await pdfDoc.getPage(currentPage);
+            const vp = page.getViewport({ scale });
+            const canvas = document.getElementById('pdf-canvas');
+            canvas.height = vp.height; canvas.width = vp.width;
+            await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
+        }
+
+        function changePage(delta) { renderPage(currentPage + delta); }
+        function zoom(delta) { scale = Math.max(0.75, Math.min(3.0, scale + delta)); renderPage(currentPage); }
+
+        document.addEventListener('keydown', e => {
+            if (e.key === 'ArrowRight' || e.key === 'ArrowDown') changePage(1);
+            if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') changePage(-1);
+        });
+
+        async function loadAnnotations(stem) {
+            try {
+                const r = await fetch(`/api/annotations?paper=${encodeURIComponent(stem)}`);
+                const data = await r.json();
+                allAnnotations = data;
+                const stats = data.stats || {};
+                
+                document.getElementById('hstat-total').textContent = stats.total_annotations ?? '—';
+                document.getElementById('hstat-cit').textContent = stats.total_citations ?? '—';
+                document.getElementById('hstat-abb').textContent = stats.total_abbreviations ?? '—';
+                document.getElementById('hstat-sym').textContent = stats.total_symbols ?? '—';
+                document.getElementById('cnt-citations').textContent = stats.total_citations ?? 0;
+                document.getElementById('cnt-abbreviations').textContent = stats.total_abbreviations ?? 0;
+                document.getElementById('cnt-symbols').textContent = stats.total_symbols ?? 0;
+                renderList();
+            } catch (e) {
+                document.getElementById('ann-list').innerHTML = '<div class="empty-msg">Error loading annotations layer.</div>';
+            }
+        }
+
+        const CONF_ORDER = { HIGH: 3, MEDIUM: 2, LOW: 1 };
+        function matchesFilter(ann) {
+            const conf = ann.confidence || 'MEDIUM';
+            if (activeConfFilter === 'HIGH' && conf !== 'HIGH') return false;
+            if (activeConfFilter === 'MEDIUM' && conf !== 'MEDIUM') return false;
+            const q = document.getElementById('search-input').value.trim().toLowerCase();
+            if (q) {
+                const text = (ann.text || '').toLowerCase();
+                const def = (ann.definition || ann.meaning || '').toLowerCase();
+                if (!text.includes(q) && !def.includes(q)) return false;
+            }
+            return true;
+        }
+
+        function renderList() {
+            const showCit = document.getElementById('show-citations').checked;
+            const showAbb = document.getElementById('show-abbreviations').checked;
+            const showSym = document.getElementById('show-symbols').checked;
+
+            const items = [];
+            if (showCit) allAnnotations.citations.forEach(a => items.push({ ...a, _type: 'citation' }));
+            if (showAbb) allAnnotations.abbreviations.forEach(a => items.push({ ...a, _type: 'abbreviation' }));
+            if (showSym) allAnnotations.symbols.forEach(a => items.push({ ...a, _type: 'symbol' }));
+
+            const filtered = items.filter(matchesFilter);
+            filtered.sort((a, b) => a.page - b.page || (CONF_ORDER[b.confidence] || 2) - (CONF_ORDER[a.confidence] || 2));
+
+            const list = document.getElementById('ann-list');
+            if (filtered.length === 0) {
+                list.innerHTML = currentStem ? '<div class="empty-msg">No structural annotations match criteria.</div>' : '<div class="empty-msg">Select a manuscript to initialize GlossVis.</div>';
+                document.getElementById('hstat-total').textContent = '0';
+                return;
+            }
+
+            document.getElementById('hstat-total').textContent = filtered.length;
+            list.innerHTML = '';
+            filtered.forEach(ann => list.appendChild(buildItem(ann)));
+        }
+
+        function buildItem(ann) {
+            const conf = (ann.confidence || 'MEDIUM').toUpperCase();
+            const div = document.createElement('div');
+            div.className = `ann-item conf-${conf}`;
+
+            const termRow = document.createElement('div');
+            termRow.className = 'ann-term';
+            const dot = document.createElement('span');
+            dot.className = `conf-dot conf-dot-${conf}`;
+            termRow.appendChild(dot);
+            
+            const termText = document.createElement('span');
+            termText.textContent = ann.text || '—';
+            termRow.appendChild(termText);
+
+            const defDiv = document.createElement('div');
+            defDiv.className = 'ann-def';
+            defDiv.textContent = ann.definition || ann.meaning || '';
+
+            const metaDiv = document.createElement('div');
+            metaDiv.className = 'ann-meta';
+            const typeLabel = { citation: 'Citation', abbreviation: 'Abbrev', symbol: 'Symbol' }[ann._type] || '';
+            
+            const badge = document.createElement('span');
+            badge.className = 'ann-badge';
+            badge.style.color = ann._type === 'citation' ? 'var(--color-citation)' : 
+                               ann._type === 'abbreviation' ? 'var(--color-abbr)' : 'var(--color-symbol)';
+            badge.textContent = typeLabel;
+
+            const pageSpan = document.createElement('span');
+            pageSpan.textContent = `Page ${(ann.page || 0) + 1}`;
+            
+            metaDiv.appendChild(badge);
+            metaDiv.appendChild(pageSpan);
+
+            div.appendChild(termRow);
+            div.appendChild(defDiv);
+            div.appendChild(metaDiv);
+            
+            div.addEventListener('click', () => renderPage((ann.page || 0) + 1));
+            return div;
+        }
+
+        document.querySelectorAll('.conf-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                document.querySelectorAll('.conf-btn').forEach(b => b.classList.remove('active-all', 'active-high', 'active-medium'));
+                const lvl = btn.dataset.level;
+                activeConfFilter = lvl;
+                if (lvl === 'ALL') btn.classList.add('active-all');
+                if (lvl === 'HIGH') btn.classList.add('active-high');
+                if (lvl === 'MEDIUM') btn.classList.add('active-medium');
+                renderList();
+            });
+        });
+
+        document.getElementById('show-citations').addEventListener('change', renderList);
+        document.getElementById('show-abbreviations').addEventListener('change', renderList);
+        document.getElementById('show-symbols').addEventListener('change', renderList);
+        document.getElementById('search-input').addEventListener('input', renderList);
+
+        function togglePapers() { document.getElementById('paper-panel').classList.toggle('collapsed'); }
+
+        /* ── Upload / Process New PDF ── */
+        let uploadedFile = null;
+        let selectedLLM = 'local';
+        let selectedModel = 'gemma3:4b';
+        let ollamaModels = [];
+        let modelDropdownOpen = false;
+
+        function openUploadModal() {
+            uploadedFile = null;
+            document.getElementById('selected-file').classList.remove('visible');
+            document.getElementById('btn-start-process').disabled = true;
+            document.getElementById('file-input').value = '';
+            document.getElementById('upload-modal').classList.add('visible');
+            // Show model row if local is selected and fetch models
+            if (selectedLLM === 'local') {
+                document.getElementById('model-selector-row').classList.add('visible');
+                fetchOllamaModels();
+            }
+        }
+        function closeUploadModal() {
+            document.getElementById('upload-modal').classList.remove('visible');
+            closeModelDropdown();
+        }
+        function selectLLM(mode) {
+            selectedLLM = mode;
+            document.getElementById('opt-local').classList.toggle('selected', mode === 'local');
+            document.getElementById('opt-api').classList.toggle('selected', mode === 'api');
+            document.getElementById('api-key-row').classList.toggle('visible', mode === 'api');
+            document.getElementById('model-selector-row').classList.toggle('visible', mode === 'local');
+            if (mode === 'local') fetchOllamaModels();
+        }
+
+        async function fetchOllamaModels() {
+            const statusEl = document.getElementById('ollama-status');
+            const dropdown = document.getElementById('model-dropdown');
+            statusEl.innerHTML = '<span class="status-dot" style="background:var(--text-muted)"></span> Checking Ollama…';
+            statusEl.className = 'ollama-status';
+            try {
+                const r = await fetch('/api/ollama_models');
+                const data = await r.json();
+                ollamaModels = data.models || [];
+                if (data.online && ollamaModels.length > 0) {
+                    statusEl.innerHTML = '<span class="status-dot"></span> Ollama online &middot; ' + ollamaModels.length + ' model' + (ollamaModels.length !== 1 ? 's' : '') + ' available';
+                    statusEl.className = 'ollama-status online';
+                    renderModelDropdown();
+                    // Auto-select first available if current not in list
+                    const names = ollamaModels.map(m => m.name);
+                    if (!names.includes(selectedModel)) {
+                        selectOllamaModel(ollamaModels[0]);
+                    }
+                } else if (data.online) {
+                    statusEl.innerHTML = '<span class="status-dot"></span> Ollama online but no models installed';
+                    statusEl.className = 'ollama-status offline';
+                    dropdown.innerHTML = '<div class="model-dropdown-empty">No models installed. Run <code>ollama pull gemma3:4b</code></div>';
+                } else {
+                    statusEl.innerHTML = '<span class="status-dot"></span> Ollama not running';
+                    statusEl.className = 'ollama-status offline';
+                    dropdown.innerHTML = '<div class="model-dropdown-empty">Start Ollama to see available models</div>';
+                }
+            } catch (e) {
+                statusEl.innerHTML = '<span class="status-dot"></span> Could not connect';
+                statusEl.className = 'ollama-status offline';
+            }
+        }
+
+        function renderModelDropdown() {
+            const dropdown = document.getElementById('model-dropdown');
+            dropdown.innerHTML = '';
+            ollamaModels.forEach(m => {
+                const item = document.createElement('div');
+                item.className = 'model-dropdown-item' + (m.name === selectedModel ? ' active' : '');
+                item.innerHTML = `
+                    <span class="model-name">${m.name}</span>
+                    <span class="model-info">
+                        ${m.parameter_size ? '<span>' + m.parameter_size + '</span>' : ''}
+                        ${m.size ? '<span>' + m.size + '</span>' : ''}
+                    </span>
+                `;
+                item.addEventListener('click', (e) => { e.stopPropagation(); selectOllamaModel(m); });
+                dropdown.appendChild(item);
+            });
+        }
+
+        function selectOllamaModel(model) {
+            selectedModel = model.name;
+            document.getElementById('trigger-model-name').textContent = model.name;
+            document.getElementById('trigger-model-meta').textContent = model.parameter_size ? '(' + model.parameter_size + ')' : '';
+            document.getElementById('local-model-label').textContent = 'Free \u00b7 ' + model.name;
+            renderModelDropdown(); // refresh active state
+            closeModelDropdown();
+        }
+
+        function toggleModelDropdown() {
+            modelDropdownOpen = !modelDropdownOpen;
+            document.getElementById('model-trigger').classList.toggle('open', modelDropdownOpen);
+            document.getElementById('model-dropdown').classList.toggle('open', modelDropdownOpen);
+        }
+        function closeModelDropdown() {
+            modelDropdownOpen = false;
+            document.getElementById('model-trigger').classList.remove('open');
+            document.getElementById('model-dropdown').classList.remove('open');
+        }
+
+        // Close dropdown when clicking outside
+        document.addEventListener('click', (e) => {
+            if (!e.target.closest('.model-selector-wrap')) closeModelDropdown();
+        });
+
+        // Drop zone interactions
+        const dropZone = document.getElementById('drop-zone');
+        const fileInput = document.getElementById('file-input');
+
+        dropZone.addEventListener('click', () => fileInput.click());
+        dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('drag-over'); });
+        dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
+        dropZone.addEventListener('drop', e => {
+            e.preventDefault(); dropZone.classList.remove('drag-over');
+            const files = e.dataTransfer.files;
+            if (files.length && files[0].type === 'application/pdf') handleFileSelect(files[0]);
+        });
+        fileInput.addEventListener('change', e => {
+            if (e.target.files.length) handleFileSelect(e.target.files[0]);
+        });
+
+        function handleFileSelect(file) {
+            uploadedFile = file;
+            document.getElementById('selected-name').textContent = '📎 ' + file.name;
+            document.getElementById('selected-file').classList.add('visible');
+            document.getElementById('btn-start-process').disabled = false;
+        }
+
+        async function startProcessing() {
+            if (!uploadedFile) return;
+            closeUploadModal();
+
+            // Show processing overlay
+            const overlay = document.getElementById('process-overlay');
+            overlay.classList.add('visible');
+            document.getElementById('process-step').textContent = 'Uploading PDF…';
+            document.getElementById('process-bar').style.width = '0%';
+            document.getElementById('process-pct').textContent = '0%';
+
+            try {
+                // 1. Upload
+                const formData = new FormData();
+                formData.append('file', uploadedFile);
+                const upRes = await fetch('/api/upload', { method: 'POST', body: formData });
+                if (!upRes.ok) { const e = await upRes.json(); throw new Error(e.error || 'Upload failed'); }
+                const { job_id, filename } = await upRes.json();
+
+                // 2. Process with SSE progress
+                const useLocal = selectedLLM === 'local' ? '1' : '0';
+                const apiKey = document.getElementById('api-key-input').value || '';
+                const params = new URLSearchParams({ job_id, filename, local: useLocal, api_key: apiKey, model: selectedModel });
+                const evtSrc = new EventSource(`/api/process?${params}`);
+
+                evtSrc.onmessage = async (evt) => {
+                    const msg = JSON.parse(evt.data);
+                    if (msg.type === 'progress') {
+                        document.getElementById('process-step').textContent = msg.step;
+                        document.getElementById('process-bar').style.width = msg.pct + '%';
+                        document.getElementById('process-pct').textContent = msg.pct + '%';
+                    } else if (msg.type === 'done') {
+                        evtSrc.close();
+                        overlay.classList.remove('visible');
+                        // Reload paper list and select the new paper
+                        const r = await fetch('/api/papers');
+                        allPapers = await r.json();
+                        renderPaperList(allPapers);
+                        currentStem = ''; // force reload
+                        selectPaper(msg.stem, msg.filename);
+                    } else if (msg.type === 'error') {
+                        evtSrc.close();
+                        overlay.classList.remove('visible');
+                        alert('Processing failed: ' + msg.message);
+                    }
+                };
+                evtSrc.onerror = () => {
+                    evtSrc.close();
+                    overlay.classList.remove('visible');
+                    alert('Connection lost during processing.');
+                };
+            } catch (err) {
+                overlay.classList.remove('visible');
+                alert('Error: ' + err.message);
+            }
+        }
+
+        loadPaperList();
+    </script>
+</body>
+</html>
