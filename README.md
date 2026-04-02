@@ -18,8 +18,8 @@ The standalone core engine implementation can be found in [`src/engine/`](./src/
 
 ### Annotation and Viewing
 
-- **Annotating a Paper**
-  To annotate a specific research paper (PDF):
+- **Annotating a Paper:**
+  To annotate a specific research paper (PDF)
 
   ```bash
   # Windows
@@ -29,8 +29,8 @@ The standalone core engine implementation can be found in [`src/engine/`](./src/
   bash ./scripts/annotate.sh path\to\paper.pdf
   ```
 
-- **Interactive Viewer**
-  To launch the interactive dashboard:
+- **Interactive Viewer:**
+  To launch the interactive dashboard
 
   ```bash
   # Windows
@@ -55,12 +55,12 @@ bash ./scripts/evaluate.sh
 ## Snippets
 
 <p align="center">
-  <img src="./assets/viewer-overview.png" alt="Interactive viewer overview" width="900" />
+  <img src="./assets/overview.png" alt="Interactive viewer overview" width="900" />
 </p>
 <p align="center"><em>Interactive viewer overview with glossary sidebar and in-built paper reader.</em></p>
 
 <p align="center">
-  <img src="./assets/viewer-term-focus.png" alt="Interactive term highlight and definition panel" width="900" />
+  <img src="./assets/term-focus.png" alt="Interactive term highlight and definition panel" width="900" />
 </p>
 <p align="center"><em>Search terms, filter by confidence, and quickly jump to each term in the paper.</em></p>
 
