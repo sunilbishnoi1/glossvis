@@ -4,8 +4,9 @@ import json
 import pymupdf
 from pathlib import Path, PurePath
 from typing import Callable, Optional, Union
-from .services import parser, pdf_transform, definitions
-from .services.visual_design import ConfidenceVisualizer
+from . import parser, renderer as pdf_transform, resolver as definitions
+from ..utils import bib_utils as title_year_extractor
+from .visuals import ConfidenceVisualizer
 
 
 def _source_to_confidence(source: str) -> str:
@@ -17,7 +18,7 @@ def _source_to_confidence(source: str) -> str:
     """
     if source == "DIE":
         return "HIGH"
-    return "MEDIUM"  # RAG SLM inference that passed all post-filters → MEDIUM
+    return "MEDIUM"
 
 
 async def annotate(
@@ -84,6 +85,10 @@ async def annotate(
         if find_symbols:
             t0 = time.perf_counter()
 
+            parser.prepare_ocr_model(
+                progress_callback=lambda d, t: _progress("Preparing OCR model", d, t),
+            )
+
             symbols = parser.find_symbols(
                 original_doc,
                 progress_callback=lambda d, t: _progress("Scanning for symbols", d, t),
@@ -126,7 +131,6 @@ async def annotate(
             syms_log["regex_resolved"] = len(sym_meaning_map)
 
             _progress("Extracting symbol meanings", 0, len(unique_syms))
-            # Mark regex-resolved ones as done in progress
             regex_done = len(unique_syms) - len(unresolved_syms)
 
             for i, sym_text in enumerate(unresolved_syms):
@@ -203,7 +207,7 @@ async def annotate(
                     scaling_factor=scaling,
                     symbol=sym_text,
                     meaning=meaning,
-                    description=None,  # No description
+                    description=None,
                     original_location=location_data,
                     original_content_bboxes=original_bboxes,
                     confidence=confidence,
@@ -386,7 +390,7 @@ async def annotate(
             total_refs = len(refs)
             refs_log["found_total"] = total_refs
             cited_refs = set()
-            _resolved_ref_keys = set()  # Track resolved citations for eval
+            _resolved_ref_keys = set()
 
             for i, ref in enumerate(refs):
                 ref_format = ref.get("format_type", "NUMERIC_BRACKET")

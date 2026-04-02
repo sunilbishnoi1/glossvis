@@ -1,10 +1,3 @@
-"""
-This module implements quantitative metrics:
-- Precision, Recall, F1 for citation/abbreviation/symbol detection
-- Accuracy metrics for definition extraction
-- Confidence calibration analysis (Expected Calibration Error)
-"""
-
 from typing import List, Dict, Tuple, Optional
 import json
 from pathlib import Path
@@ -13,6 +6,77 @@ import math
 import re
 import unicodedata
 import warnings
+
+
+def _chi2_sf(x: float, df: int = 1) -> float:
+    """
+    Survival function P(χ² > x) for chi-squared distribution.
+
+    Implemented via the regularised upper incomplete gamma function using
+    only Python's math module (no scipy dependency).
+
+    For df=1 (McNemar test):   P(χ² > x) = erfc(sqrt(x/2))
+    For df=2 (general):        1 - (1 - exp(-x/2))
+    General case via series expansion of Γ(df/2, x/2) / Γ(df/2).
+
+    Reference: Numerical Recipes §6.2
+    """
+    if x <= 0.0:
+        return 1.0
+    k = df / 2.0
+    return _gammaincc(k, x / 2.0)
+
+
+def _gammaincc(a: float, x: float) -> float:
+    """Upper regularised incomplete gamma function Q(a, x) ≈ 1 − P(a, x)."""
+    if x < 0:
+        return 1.0
+    if x == 0:
+        return 1.0
+    if x < a + 1.0:
+        return 1.0 - _gammaincl_series(a, x)
+    else:
+        return _gammaincc_cf(a, x)
+
+
+def _gammaincl_series(a: float, x: float) -> float:
+    """Lower incomplete gamma P(a, x) via series expansion."""
+    if x == 0:
+        return 0.0
+    ap = a
+    s = 1.0 / a
+    delta = s
+    for _ in range(300):
+        ap += 1.0
+        delta *= x / ap
+        s += delta
+        if abs(delta) < abs(s) * 1e-12:
+            break
+    return s * math.exp(-x + a * math.log(x) - math.lgamma(a))
+
+
+def _gammaincc_cf(a: float, x: float) -> float:
+    """Upper incomplete gamma Q(a, x) via Lentz continued fraction."""
+    fpmin = 1e-300
+    b = x + 1.0 - a
+    c = 1.0 / fpmin
+    d = 1.0 / b
+    h = d
+    for i in range(1, 301):
+        an = -i * (i - a)
+        b += 2.0
+        d = an * d + b
+        if abs(d) < fpmin:
+            d = fpmin
+        c = b + an / c
+        if abs(c) < fpmin:
+            c = fpmin
+        d = 1.0 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1.0) < 1e-12:
+            break
+    return math.exp(-x + a * math.log(x) - math.lgamma(a)) * h
 
 
 def normalize(text: str) -> str:
@@ -130,7 +194,6 @@ class AnnotationMetrics:
         for term, gt_def in ground_truth.items():
             pred_def = predictions.get(term, "")
 
-            # Normalise then tokenise
             pred_tokens = set(normalize(pred_def).split())
             gt_tokens = set(normalize(gt_def).split())
 
@@ -138,8 +201,6 @@ class AnnotationMetrics:
                 continue
 
             intersection = len(pred_tokens & gt_tokens)
-            # Token F1 (Dice coefficient) per Equation 4:
-            # TF1 = 2·|T̂ ∩ T*| / (|T̂| + |T*|)
             denominator = len(pred_tokens) + len(gt_tokens)
             token_f1 = (2 * intersection / denominator) if denominator > 0 else 0.0
 
@@ -180,7 +241,6 @@ class AnnotationMetrics:
         if not gt_tokens or not pred_tokens:
             return 0.0
         intersection = len(pred_tokens & gt_tokens)
-        # Token F1 (Dice coefficient) per Equation 4
         denominator = len(pred_tokens) + len(gt_tokens)
         return (2 * intersection / denominator) if denominator > 0 else 0.0
 
@@ -215,7 +275,6 @@ class AnnotationMetrics:
         if not predictions:
             return 0.0
 
-        # Create bins
         bins = defaultdict(list)
         bin_size = 1.0 / num_bins
 
@@ -223,7 +282,6 @@ class AnnotationMetrics:
             bin_idx = min(int(confidence / bin_size), num_bins - 1)
             bins[bin_idx].append((confidence, correct))
 
-        # Calculate ECE
         ece = 0.0
         total = len(predictions)
 
@@ -234,13 +292,10 @@ class AnnotationMetrics:
             bin_items = bins[bin_idx]
             bin_count = len(bin_items)
 
-            # Average confidence in bin
             avg_confidence = sum(conf for conf, _ in bin_items) / bin_count
 
-            # Actual accuracy in bin
             accuracy = sum(1 for _, correct in bin_items if correct) / bin_count
 
-            # Weighted difference
             ece += (bin_count / total) * abs(avg_confidence - accuracy)
 
         return ece
@@ -261,6 +316,96 @@ class AnnotationMetrics:
             "LOW":    0.0,
         }
         return mapping.get(confidence, 0.65)
+
+    @staticmethod
+    def brier_score(
+        predictions: List[Tuple[str, float, bool]]
+    ) -> float:
+        """
+        Compute the Brier Score: mean squared error between confidence and outcome.
+
+        Brier Score = (1/N) Σ (confidence_i - outcome_i)²
+
+        A perfectly calibrated and sharp system scores 0.0.
+        A system that assigns 0.5 to everything scores 0.25.
+
+        Args:
+            predictions: List of (term, confidence_numeric, is_correct) tuples
+                         — same format as expected_calibration_error.
+
+        Returns:
+            Brier Score in [0, 1]  (lower is better)
+        """
+        if not predictions:
+            return 0.0
+        total = sum(
+            (conf - (1.0 if correct else 0.0)) ** 2
+            for _, conf, correct in predictions
+        )
+        return total / len(predictions)
+
+    @staticmethod
+    def mcnemar_test(
+        correct_a: List[bool],
+        correct_b: List[bool]
+    ) -> Dict:
+        """
+        McNemar's test (with continuity correction) for comparing two systems
+        on the same set of items.
+
+        Paired items where both are wrong (n00) or both right (n11) are
+        uninformative.  Only discordant pairs matter:
+            n01 — System A wrong, System B correct
+            n10 — System A correct, System B wrong
+
+        Statistic (with Yates continuity correction):
+            χ² = (|n01 − n10| − 1)² / (n01 + n10)
+
+        p-value approximated from χ²(df=1) CDF.
+
+        Args:
+            correct_a: List of booleans for system A (one per item)
+            correct_b: List of booleans for system B (one per item)
+
+        Returns:
+            dict with keys:
+                chi2       – test statistic
+                p_value    – two-tailed p-value
+                n01        – A wrong, B correct
+                n10        – A correct, B wrong
+                n_pairs    – total paired items
+                significant – True if p < 0.05
+        """
+        if len(correct_a) != len(correct_b):
+            raise ValueError("Both lists must have equal length (paired items).")
+
+        n01 = sum(1 for a, b in zip(correct_a, correct_b) if not a and b)
+        n10 = sum(1 for a, b in zip(correct_a, correct_b) if a and not b)
+        n_disc = n01 + n10
+
+        if n_disc == 0:
+            return {
+                "chi2": 0.0,
+                "p_value": 1.0,
+                "n01": 0,
+                "n10": 0,
+                "n_pairs": len(correct_a),
+                "significant": False,
+                "note": "No discordant pairs — systems are identical on this set"
+            }
+
+        chi2 = (abs(n01 - n10) - 1.0) ** 2 / n_disc
+
+        p_value = _chi2_sf(chi2, df=1)
+
+        return {
+            "chi2": round(chi2, 4),
+            "p_value": round(p_value, 6),
+            "n01": n01,
+            "n10": n10,
+            "n_pairs": len(correct_a),
+            "significant": p_value < 0.05
+        }
 
 
 class EvaluationDataset:
@@ -360,8 +505,6 @@ class ResultsAnalyzer:
         """
         pred_texts = [c["text"] for c in predictions]
 
-        # Ground-truth citations may be either a list of dicts or a
-        # paper_id -> list mapping (locked GT schema). Normalise to flat lists.
         gt_texts = []
         gt_titles: Dict[str, str] = {}
         gt_years: Dict[str, Optional[int]] = {}
@@ -397,12 +540,9 @@ class ResultsAnalyzer:
 
         precision, recall, f1 = AnnotationMetrics.precision_recall_f1(pred_texts, gt_texts)
 
-        # Build title and year maps from predictions.
-        # 'year' is passed directly from map_predictions (parsed from 'Title (Year)').
         pred_titles = {c["text"]: c.get("title", "") for c in predictions}
         pred_years:  Dict[str, Optional[int]] = {c["text"]: c.get("year") for c in predictions}
 
-        # Restrict accuracy evaluation to mutually detected items only.
         detected = set(pred_texts) & set(gt_texts)
         pred_title_subset = {k: v for k, v in pred_titles.items() if k in detected}
         gt_title_subset   = {k: v for k, v in gt_titles.items()   if k in detected}
@@ -410,15 +550,11 @@ class ResultsAnalyzer:
         exact_match  = AnnotationMetrics.exact_match_accuracy(pred_title_subset, gt_title_subset)
         token_f1_acc = AnnotationMetrics.token_f1_accuracy(pred_title_subset, gt_title_subset)
 
-        # Year exact-match over detected items.
-        # GT year is an integer; prediction year is an integer parsed from the
-        # 'Title (Year)' suffix by map_predictions (see §12.1 / §12.2).
         year_matches = 0
         for key in detected:
             gt_y   = gt_years.get(key)
             pred_y = pred_years.get(key)
             if gt_y is None:
-                # No GT year to compare against; skip rather than penalise.
                 continue
             if pred_y == gt_y:
                 year_matches += 1
@@ -525,7 +661,6 @@ class ResultsAnalyzer:
         """
         gt_data = self.ground_truth.get(annotation_type, [])
 
-        # Build gold text→value maps keyed on term text.
         gt_map: Dict[str, str] = {}
         for item in gt_data:
             text = item.get("text") or item.get("abbreviation") or item.get("symbol") or item.get("marker_in_body")
@@ -538,7 +673,6 @@ class ResultsAnalyzer:
             elif annotation_type == "symbols":
                 gt_map[text] = item.get("meaning", "")
 
-        # Build predicted text→value maps.
         pred_map: Dict[str, str] = {}
         for pred in predictions:
             text = pred.get("text")
@@ -551,8 +685,6 @@ class ResultsAnalyzer:
             elif annotation_type == "symbols":
                 pred_map[text] = pred.get("meaning", "")
 
-        # Build (prediction, confidence, is_correct) tuples.
-        # is_correct = detected AND Token F1 ≥ 0.5 (§15).
         eval_data: List[Tuple[str, float, bool]] = []
         for pred in predictions:
             text           = pred.get("text")
@@ -582,7 +714,6 @@ class ResultsAnalyzer:
         """
         report = "# GlossVis Evaluation Results\n\n"
 
-        # Citations
         if "citations" in predictions:
             cit_metrics = self.evaluate_citations(predictions["citations"])
             report += "## Citations\n\n"
@@ -595,7 +726,6 @@ class ResultsAnalyzer:
             report += f"- Title Token F1:      {cit_metrics['extraction']['token_f1']:.3f}\n"
             report += f"- Year Exact Match:    {cit_metrics['extraction']['year_exact_match']:.3f}\n\n"
 
-        # Abbreviations
         if "abbreviations" in predictions:
             abb_metrics = self.evaluate_abbreviations(predictions["abbreviations"])
             report += "## Abbreviations\n\n"
@@ -607,7 +737,6 @@ class ResultsAnalyzer:
             report += f"- Exact Match: {abb_metrics['expansion']['exact_match']:.3f}\n"
             report += f"- Token F1:    {abb_metrics['expansion']['token_f1']:.3f}\n\n"
 
-        # Symbols
         if "symbols" in predictions:
             sym_metrics = self.evaluate_symbols(predictions["symbols"])
             report += "## Symbols\n\n"

@@ -61,7 +61,7 @@ class InteractiveViewer:
     """
 
     ALLOWED_EXTENSIONS = {".pdf"}
-    MAX_CONTENT_LENGTH = 100 * 1024 * 1024  # 100 MB
+    MAX_CONTENT_LENGTH = 100 * 1024 * 1024
 
     def __init__(self, annotated_dir: str):
         self.annotated_dir = Path(annotated_dir).resolve()
@@ -70,8 +70,8 @@ class InteractiveViewer:
         self._processing_progress: Dict[str, queue.Queue] = {}
         self.app = Flask(
             __name__,
-            template_folder=str(Path(__file__).parent.parent / "viewer"),
-            static_folder=str(Path(__file__).parent.parent / "static"),
+            template_folder=str(Path(__file__).parent),
+            static_folder=str(Path(__file__).parent / "static"),
         )
         self.app.config["MAX_CONTENT_LENGTH"] = self.MAX_CONTENT_LENGTH
         self._setup_routes()
@@ -84,7 +84,6 @@ class InteractiveViewer:
 
     def _safe_stem(self, stem: str) -> str:
         """Validate stem to prevent path traversal."""
-        # Allow only alphanumeric, underscore, hyphen, dot
         import re
         if not re.fullmatch(r"[\w\-\.]+", stem):
             abort(400, "Invalid paper identifier.")
@@ -98,7 +97,6 @@ class InteractiveViewer:
             papers = self._list_papers()
             first = papers[0]["filename"] if papers else ""
             
-            # Try to load existing API key from config for convenience
             existing_key = ""
             config_path = Path.home() / ".glosser_config"
             if config_path.exists():
@@ -118,7 +116,7 @@ class InteractiveViewer:
         @self.app.route("/pdf/<path:filename>")
         def serve_pdf(filename):
             """Serve any annotated PDF from the annotated_papers directory."""
-            safe_name = Path(filename).name  # strip any directory component
+            safe_name = Path(filename).name
             target = self.annotated_dir / safe_name
             if not target.exists() or target.suffix.lower() != ".pdf":
                 abort(404)
@@ -283,7 +281,6 @@ class InteractiveViewer:
             if not upload_path.exists():
                 return jsonify({"error": "Uploaded file not found. Upload first."}), 404
 
-            # Update saved API key if provided
             if api_key and not use_local:
                 try:
                     config_path = Path.home() / ".glosser_config"
@@ -298,7 +295,7 @@ class InteractiveViewer:
             def _run_pipeline():
                 """Run annotation in a background thread with its own event loop."""
                 try:
-                    from src.main import annotate
+                    from ..engine.main import annotate
 
                     out_path = self.annotated_dir / f"{job_id}.pdf"
 
@@ -322,7 +319,6 @@ class InteractiveViewer:
 
                     result_path, annotations_added, _log = result
 
-                    # Copy the sidecar JSON next to the output PDF (same stem)
                     json_src = Path(str(result_path)).with_suffix(".json")
                     if json_src.exists():
                         json_dst = self.annotated_dir / f"{job_id}.json"
@@ -339,7 +335,7 @@ class InteractiveViewer:
                     progress_q.put({"type": "error", "message": str(exc)})
                     traceback.print_exc()
                 finally:
-                    progress_q.put(None)  # sentinel
+                    progress_q.put(None)
 
             threading.Thread(target=_run_pipeline, daemon=True).start()
 
@@ -349,7 +345,6 @@ class InteractiveViewer:
                     if msg is None:
                         break
                     yield f"data: {json.dumps(msg)}\n\n"
-                # Clean up
                 self._processing_progress.pop(job_id, None)
 
             return Response(

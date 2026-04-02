@@ -121,7 +121,7 @@ class TypographyOptimizer:
     Typography system for readable margin annotations.
     """
 
-    FONT_SIZE = 5  # pt — fixed, matches original proven-readable size
+    FONT_SIZE = 5
 
     @classmethod
     def get_font_size(cls, text: str = "", available_width: float = 0) -> float:
@@ -142,10 +142,10 @@ class LayoutOptimizer:
     annotation density while maintaining readability.
     """
 
-    MIN_SPACING = 8  # pt - minimum vertical spacing between annotations
-    PROXIMITY_WEIGHT = 0.5  # Weight for proximity to source
-    SPACING_WEIGHT = 0.3    # Weight for annotation spacing
-    BALANCE_WEIGHT = 0.2    # Weight for margin balance
+    MIN_SPACING = 8
+    PROXIMITY_WEIGHT = 0.5
+    SPACING_WEIGHT = 0.3
+    BALANCE_WEIGHT = 0.2
 
     def __init__(self, page: pymupdf.Page, content_bbox: pymupdf.Rect):
         """
@@ -189,11 +189,9 @@ class LayoutOptimizer:
             for dy in [offset, -offset]:
                 test_y = candidate_y + dy
 
-                # Check bounds
                 if test_y < margin_bbox.y0 or test_y + text_height > margin_bbox.y1:
                     continue
 
-                # Create candidate bbox
                 test_bbox = pymupdf.Rect(
                     margin_bbox.x0,
                     test_y,
@@ -212,7 +210,6 @@ class LayoutOptimizer:
 
         Includes MIN_SPACING buffer for readability.
         """
-        # Add spacing buffer
         buffered_bbox = pymupdf.Rect(
             bbox.x0,
             bbox.y0 - self.MIN_SPACING / 2,
@@ -220,12 +217,10 @@ class LayoutOptimizer:
             bbox.y1 + self.MIN_SPACING / 2
         )
 
-        # Check against placed annotations
         for placed_bbox in self.placed_annotations:
             if buffered_bbox.intersects(placed_bbox):
                 return True
 
-        # Check against existing page content
         blocks = self.page.get_text("blocks")
         for block in blocks:
             block_bbox = pymupdf.Rect(block[:4])

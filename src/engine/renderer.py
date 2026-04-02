@@ -10,7 +10,7 @@ try:
 except ImportError:
     LatexNodes2Text = None
 
-from .visual_design import ConfidenceVisualizer, TypographyOptimizer, LayoutOptimizer
+from .visuals import ConfidenceVisualizer, TypographyOptimizer, LayoutOptimizer
 
 _unicode_font_path = None
 _unicode_font_checked = False
@@ -21,13 +21,11 @@ def get_unicode_font_path():
         return _unicode_font_path
     _unicode_font_checked = True
     common_fonts = [
-        # Windows
         "C:/Windows/Fonts/cambria.ttc",
         "C:/Windows/Fonts/seguiemj.ttf",
         "C:/Windows/Fonts/arial.ttf",
         "C:/Windows/Fonts/segoeui.ttf",
         "C:/Windows/Fonts/times.ttf",
-        # Linux
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
@@ -36,7 +34,6 @@ def get_unicode_font_path():
         "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
         "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/opentype/noto/NotoSans-Regular.ttf",
-        # macOS
         "/System/Library/Fonts/Supplemental/Arial.ttf",
         "/Library/Fonts/Arial.ttf",
         "/System/Library/Fonts/Helvetica.ttc",
@@ -47,18 +44,14 @@ def get_unicode_font_path():
             _unicode_font_path = f
             return f
 
-    # Last-resort: ask matplotlib's font manager to locate any TrueType font
-    # on the system – it searches platform-specific font directories for us.
     try:
         from matplotlib import font_manager as _fm
         candidates = _fm.findSystemFonts(fontext="ttf")
-        # Prefer well-known Unicode-capable families
         preferred = ("dejavu", "liberation", "ubuntu", "freesans", "noto", "arial", "helvetica")
         for path in candidates:
             if any(n in os.path.basename(path).lower() for n in preferred):
                 _unicode_font_path = path
                 return path
-        # Accept any TTF if nothing preferred was found
         if candidates:
             _unicode_font_path = candidates[0]
             return candidates[0]
@@ -237,7 +230,6 @@ def add_confidence_legend(doc: pymupdf.Document) -> None:
     legend_w = 100
     margin = 6
 
-    # dynamic height: title + spacing + entries
     title_h = font_size + 2
     entry_h = font_size + 2
     legend_h = title_h + 2 + len(entries) * entry_h + 2
@@ -366,11 +358,9 @@ def add_symbol_definition_to_margin(
             target_rect.y0 + y_offset + pdf_img_h
         )
         
-        # icon prefix: empty for HIGH (extracted), ≈/? for inferred
         icon = ConfidenceVisualizer.get_icon(confidence) if confidence else ""
         base_str = f"{clean_meaning}: {clean_desc}" if has_desc else f"{clean_meaning}"
         
-        # Format as: icon : meaning [: description]
         prefix = f"{icon} : " if icon else ": "
         text_str = f"{prefix}{base_str}"
         text_rect = pymupdf.Rect(img_rect.x1 + 3, target_rect.y0, target_rect.x1, target_rect.y1)
@@ -384,7 +374,6 @@ def add_symbol_definition_to_margin(
             except Exception:
                 pass
         icon = ConfidenceVisualizer.get_icon(confidence) if confidence else ""
-        # Format as: symbol : meaning [: description]
         base_str = f"{display_symbol} : {clean_meaning}"
         if has_desc:
             base_str += f": {clean_desc}"
@@ -424,7 +413,6 @@ def add_symbol_definition_to_margin(
     if img_bytes:
         page.insert_image(img_rect, stream=img_bytes)
 
-    # Use TextWriter for correct Unicode rendering (icon glyphs + ToUnicode CMap)
     tw_render = pymupdf.TextWriter(page.rect)
     if font_path:
         tw_render.fill_textbox(text_rect, text_str, font=pymupdf.Font(fontfile=font_path), fontsize=font_size)

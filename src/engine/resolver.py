@@ -9,6 +9,7 @@ os.environ["TQDM_DISABLE"] = "1"
 os.environ["TRANSFORMERS_VERBOSITY"] = "error"
 os.environ["VERBOSITY"] = "ERROR"
 
+import threading
 import json
 import logging
 import traceback
@@ -43,21 +44,72 @@ import ollama
 from dotenv import load_dotenv
 load_dotenv()
 
+_OLLAMA_HOST: str = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
+_ollama_client: Optional[object] = None
+
+_OLLAMA_CALL_TIMEOUT_S: int = int(os.environ.get("OLLAMA_CALL_TIMEOUT_S", "130"))
+
+
+def configure_ollama_host(host: str, timeout_s: int = 130) -> None:
+    """
+    Set the Ollama server URL for this process.
+    Must be called before any OllamaLLM is instantiated in a worker process.
+    Also updates the module-level env var so child code picks it up.
+
+    Args:
+        host:      Ollama base URL, e.g. "http://localhost:11434"
+        timeout_s: Per-request HTTP timeout in seconds passed to the ollama
+                   client (httpx).  Defaults to 130 s.  The eval pipeline
+                   passes LLM_CALL_TIMEOUT_S + 10 so that the HTTP layer
+                   cancels the request before the outer future timeout fires.
+    """
+    global _OLLAMA_HOST, _ollama_client, _OLLAMA_CALL_TIMEOUT_S
+    _OLLAMA_HOST = host
+    _OLLAMA_CALL_TIMEOUT_S = timeout_s
+    os.environ["OLLAMA_HOST"] = host
+    _ollama_client = None
+
+
+def _get_ollama_client():
+    """Return a (cached) ollama.Client for the current worker's host.
+
+    FIX: The client is created with an explicit HTTP timeout so that a hung
+    model (phi3.5, etc.) raises an exception rather than blocking the pool
+    thread forever.
+    """
+    global _ollama_client
+    if _ollama_client is None:
+        _ollama_client = ollama.Client(
+            host=_OLLAMA_HOST,
+            timeout=_OLLAMA_CALL_TIMEOUT_S,
+        )
+    return _ollama_client
+
+
 class OllamaLLM(Runnable):
-    def __init__(self, model="gemma3:4b"):
+    def __init__(self, model: str = "gemma3:4b"):
         self.model = model
- 
+
+    def _chat(self, msg: str) -> str:
+        client = _get_ollama_client()
+        return client.chat(
+            model=self.model,
+            messages=[{"role": "user", "content": msg}],
+            keep_alive="5m"
+        ).message.content
+
     def invoke(self, input_data, config=None):
-        if hasattr(input_data, 'to_messages'):
+        if hasattr(input_data, "to_messages"):
             msg = input_data.to_messages()[0].content
-        elif hasattr(input_data, 'content'):
+        elif hasattr(input_data, "content"):
             msg = input_data.content
         else:
             msg = str(input_data)
-        return ollama.chat(model=self.model, messages=[{'role': 'user', 'content': msg}]).message.content
- 
+        return self._chat(msg)
+
     def chat(self, prompt_text: str) -> str:
-        return ollama.chat(model=self.model, messages=[{'role': 'user', 'content': prompt_text}]).message.content
+        return self._chat(prompt_text)
+
 
 _cached_embeddings = None
 _cached_vectorstores = {}
@@ -96,13 +148,17 @@ def _extract_title_year_from_reference_regex(reference_text: str) -> dict:
 
     return {"title": title, "year": year}
 
+_embeddings_lock = threading.Lock()
+
 def get_embeddings():
     global _cached_embeddings
     if _cached_embeddings is None:
-        _cached_embeddings = HuggingFaceEmbeddings(
-            model_name="all-MiniLM-L6-v2",
-            model_kwargs={'device': 'cpu'}
-        )
+        with _embeddings_lock:
+            if _cached_embeddings is None:
+                _cached_embeddings = HuggingFaceEmbeddings(
+                    model_name="all-MiniLM-L6-v2",
+                    model_kwargs={'device': 'cpu'}
+                )
     return _cached_embeddings
 
 def get_llm(use_local_llm: bool, groq_api_key: Optional[str] = None, model: str = "gemma3:4b"):
@@ -116,50 +172,56 @@ def get_llm(use_local_llm: bool, groq_api_key: Optional[str] = None, model: str 
         api_key=groq_api_key,
     )
 
-def get_vectorstore(pdf_path, groq_api_key):
+_vectorstore_lock = threading.Lock()
+
+def get_vectorstore(pdf_path, groq_api_key=None):
     """
     Load or create a FAISS vector store for the given PDF.
     Caches the vector store in memory for repeated lookups.
     """
+    global _cached_vectorstores
     if pdf_path in _cached_vectorstores:
         return _cached_vectorstores[pdf_path]
 
-    loader = PyMuPDFLoader(pdf_path)
-    docs = loader.load()
-    if not docs:
-        return None
+    with _vectorstore_lock:
+        if pdf_path in _cached_vectorstores:
+            return _cached_vectorstores[pdf_path]
+        
+        loader = PyMuPDFLoader(pdf_path)
+        docs = loader.load()
+        if not docs:
+            return None
 
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=500,
-        chunk_overlap=100,
-        separators=["\n\n", "\n", ". ", " ", ""]
-    )
-    chunks = splitter.split_documents(docs)
-    if not chunks:
-        return None
+        splitter = RecursiveCharacterTextSplitter(
+            chunk_size=500,
+            chunk_overlap=100,
+            separators=["\n\n", "\n", ". ", " ", ""]
+        )
+        chunks = splitter.split_documents(docs)
+        if not chunks:
+            return None
 
-    vectorstore_path = f"{pdf_path}.faiss"
-    embeddings = get_embeddings()
-    
-    vectorstore = None
-    try:
-        if os.path.exists(vectorstore_path):
-            vectorstore = FAISS.load_local(
-                vectorstore_path, 
-                embeddings,
-                allow_dangerous_deserialization=True
-            )
-        else:
+        vectorstore_path = f"{pdf_path}.faiss"
+        embeddings = get_embeddings()
+        
+        vectorstore = None
+        try:
+            if os.path.exists(vectorstore_path):
+                vectorstore = FAISS.load_local(
+                    vectorstore_path, 
+                    embeddings,
+                    allow_dangerous_deserialization=True
+                )
+            else:
+                vectorstore = FAISS.from_documents(chunks, embeddings)
+                vectorstore.save_local(vectorstore_path)
+        except Exception:
             vectorstore = FAISS.from_documents(chunks, embeddings)
             vectorstore.save_local(vectorstore_path)
-    except Exception:
-        # Recreate if loading fails
-        vectorstore = FAISS.from_documents(chunks, embeddings)
-        vectorstore.save_local(vectorstore_path)
 
-    if vectorstore:
-        _cached_vectorstores[pdf_path] = vectorstore
-    return vectorstore
+        if vectorstore:
+            _cached_vectorstores[pdf_path] = vectorstore
+        return vectorstore
 
 def extract_title_year_from_reference(reference_text: str, groq_api_key: Optional[str] = None, target_author: Optional[str] = None, target_year: Optional[str] = None, use_local_llm: bool = False, model: str = "gemma3:4b") -> Optional[dict]:
     """
@@ -167,14 +229,20 @@ def extract_title_year_from_reference(reference_text: str, groq_api_key: Optiona
     """
     try:
         api_key = groq_api_key
-        # Regex is too inaccurate for titles (often picks authors or journals).
-        fallback = _extract_title_year_from_reference_regex(reference_text)
+        import sys
+        from pathlib import Path
+        _root = str(Path(__file__).parent.parent.parent)
+        if _root not in sys.path: sys.path.append(_root)
+        from src.utils import bib_utils
+        
+        fallback_res = bib_utils.extract_title_year_from_reference(reference_text) or {}
+        fallback = {"title": fallback_res.get("title"), "year": fallback_res.get("year")}
         
         hint = ""
         if target_author and target_year:
             hint = f"Specifically for the reference authored by '{target_author}' in '{target_year}'."
 
-        template = f"""You are a precise bibliographic data extractor. Extract the main paper title and publication year from the given reference text.
+        template = """You are a precise bibliographic data extractor. Extract the main paper title and publication year from the given reference text.
 {hint}
 
 Instructions:
@@ -185,10 +253,10 @@ Instructions:
 5. Do not include any citations, authors, or journal names in the title field.
 
 Reference:
-{{reference_text}}
+{reference_text}
 
 Response Format:
-{{{{ "title": "...", "year": "..." }}}}"""
+{{ "title": "...", "year": "..." }}"""
 
         prompt = ChatPromptTemplate.from_template(template)
 
@@ -197,7 +265,10 @@ Response Format:
         if not llm:
             return fallback if fallback.get("title") or fallback.get("year") else None
 
-        response = (prompt | llm | StrOutputParser()).invoke({"reference_text": reference_text})
+        response = (prompt | llm | StrOutputParser()).invoke({
+            "reference_text": reference_text,
+            "hint": hint if hint else ""
+        })
         response = response.strip()
 
         if response.startswith("```json"): response = response[7:]
@@ -213,7 +284,6 @@ Response Format:
             if title == "NOT_FOUND": title = None
             if year == "NOT_FOUND": year = None
 
-            # Final cleanup
             if not title: title = fallback.get("title")
             if not year: year = fallback.get("year")
             else:
@@ -256,7 +326,6 @@ def _word_initials(words: list, skip_function_words: bool = True) -> str:
 
 def _match_initials_to_abbr(words: list, abbr: str) -> bool:
     """Check if the initial letters of words match the abbreviation (in order)."""
-    # Use lowercase for both to be case-insensitive
     return _word_initials(words).lower() == abbr.lower()
 
 
@@ -281,8 +350,7 @@ def _trim_to_abbr_words(candidate: str, abbr: str) -> Optional[str]:
             subset = words[start:start + length]
             initials = _word_initials(subset)
             if initials == abbr.upper():
-                return ' '.join(subset)  # Exact match — return immediately
-            # Fuzzy: initials are subsequence of abbr AND differ by at most 1 char (e.g. AI ⊆ AGI)
+                return ' '.join(subset)
             if best_fuzzy is None and len(initials) >= len(abbr) - 1 and _is_subsequence(initials, abbr.upper()):
                 best_fuzzy = ' '.join(subset)
 
@@ -317,15 +385,11 @@ def extract_abbr_definitions_from_pdf(pdf_path: str) -> Dict[str, str]:
         full_text = " ".join(page.get_text() for page in doc)
         doc.close()
 
-        # Normalize Unicode ligatures → ASCII (critical for typeset PDFs)
         full_text = full_text.translate(_LIGATURE_MAP)
 
-        # Rejoin hyphenated line-breaks: "In-\ntegration" → "Integration"
         full_text = re.sub(r'(\w+)-\s*\n\s*(\w)', lambda m: m.group(1) + m.group(2), full_text)
         collapsed = re.sub(r'\s+', ' ', full_text)
 
-        # Capture up to 10 words before (ABBR) — we'll trim to the right subset
-        # Also handle e.g. patterns (e.g., "called X (ABBR)" with preceding punctuation)
         pattern = re.compile(
             r'((?:[A-Za-z\-]+\s+){1,10})\(([A-Z]{2,8})\)'
         )
@@ -335,7 +399,6 @@ def extract_abbr_definitions_from_pdf(pdf_path: str) -> Dict[str, str]:
                 continue
             matched = _trim_to_abbr_words(candidate, abbr)
             if matched:
-                # Normalize: capitalize content words, keep function words lowercase
                 parts = matched.split()
                 normalized = [
                     w.lower() if w.lower() in _SKIP_WORDS and i > 0 else w.capitalize()
@@ -349,7 +412,6 @@ def extract_abbr_definitions_from_pdf(pdf_path: str) -> Dict[str, str]:
 
 
 
-# Finite verbs that indicate a clause rather than a noun phrase
 _FINITE_VERB_PATTERN = re.compile(
     r'\b(?:is|are|was|were|has|have|had|does|do|did|can|could|will|would|'
     r'shall|should|may|might|must|need|gives?|takes?|makes?|computes?|'
@@ -390,7 +452,6 @@ def _clean_surrounding_words(text: str) -> str:
 def _is_valid_noun_phrase(text: str) -> bool:
     """Stricter validation to ensure accuracy."""
     words = text.strip().lower().split()
-    # Accuracy: Definitions > 5 words in academic papers are usually noise
     if not words or len(words) < 1 or len(words) > 5:
         return False
     if any(w.strip('.,;:') in _ADMIN_METADATA for w in words):
@@ -409,11 +470,9 @@ def _trim_noun_phrase(text: str) -> Optional[str]:
     if not text:
         return None
 
-    # Normalize whitespace and strip enclosing punctuation/quotes
     s = re.sub(r"\s+", " ", text).strip()
     s = s.strip(' \t\n\r"\'()[]{}<>.,;:')
 
-    # Remove common leading markers like 'called', 'known as', 'referred to as'
     s = re.sub(
         r'^(?:called|known as|also called|referred to as|hereafter referred to as|'
         r'commonly called|denoted as|denotes|is called)\b[\s:\-–—]*',
@@ -422,25 +481,20 @@ def _trim_noun_phrase(text: str) -> Optional[str]:
         flags=re.IGNORECASE,
     )
 
-    # Truncate at common clause boundaries (which/that/where/in/for/of/by/with/using/as)
     s = re.split(r'\s+(?:which|that|where|when|who|whom|whose|in|for|of|by|with|using|as)\s+', s, flags=re.IGNORECASE)[0]
 
-    # Also split on punctuation like comma/semicolon/colon/slash or em/en dash
     s = re.split(r'[,;:/\u2013\u2014]', s)[0].strip()
 
-    # Remove stray function words from ends
     s = _clean_surrounding_words(s)
     s = s.strip(' \t\n\r"\'.,;:')
     if not s:
         return None
 
-    # Limit to a short phrase (1-5 words)
     words = [w for w in re.split(r'\s+', s) if w]
     if not words:
         return None
     s = ' '.join(words[:5])
 
-    # Final strict validity check
     if not _is_valid_noun_phrase(s):
         return None
 
@@ -451,55 +505,46 @@ def _build_symbol_patterns(escaped_sym: str) -> list:
     Prioritized patterns: start with high‑precision, then broader ones.
     """
     return [
-        # 1. Parenthetical (’s flexible version)
         (
             "parenthetical",
             re.compile(rf'([A-Za-z][A-Za-z0-9\-\s]{{2,50}})\s*\(\s*{escaped_sym}\s*\)', re.UNICODE),
             1,
         ),
-        # 2. Strong appositive 
         (
             "appositive_strong",
             re.compile(rf'[Tt]he\s+([a-z]+(?:\s+[a-z]+){{0,3}})\s+{escaped_sym}', re.IGNORECASE),
             1,
         ),
-        # 3. Declarative explicit 
         (
             "declarative_explicit",
             re.compile(rf'[Ll]et\s+{escaped_sym}\s+(?:be|denote|represent)\s+(?:the|a)?\s*([a-z]+(?:\s+[a-z]+){{0,4}})', re.IGNORECASE),
             1,
         ),
-        # 4. Structural "where"
         (
             "structural_where",
             re.compile(rf'where\s+{escaped_sym}\s+(?:is|denotes|represents|is\s+the)\s+([a-z]+(?:\s+[a-z]+){{0,4}})', re.IGNORECASE),
             1,
         ),
-        # 5. Denotative 
         (
             "denotative",
             re.compile(rf'{escaped_sym}\s+(?:denotes?|represents?|indicates?)\s+(?:the|a)?\s*([A-Za-z]+(?:\s+[a-z]+){{0,4}})', re.IGNORECASE),
             1,
         ),
-        # 6. Appositive_def 
         (
             "appositive_def",
             re.compile(rf'{escaped_sym}\s+(?:is\s+defined\s+as|stands\s+for)\s+(?:the|a)?\s*([A-Za-z]+(?:\s+[a-z]+){{0,4}})', re.IGNORECASE),
             1,
         ),
-        # 7. Equative 
         (
             "equative",
             re.compile(rf'{escaped_sym}\s+is\s+(?:the|a)\s+([A-Za-z][a-z]+(?:\s+[a-z]+){{0,6}})', re.IGNORECASE),
             1,
         ),
-        # 8. Define forward 
         (
             "define_forward",
             re.compile(rf'[Dd]efine\s+{escaped_sym}\s+(?:as|to\s+be)\s+([A-Za-z]+(?:\s+[a-z]+){{0,6}})', re.IGNORECASE),
             1,
         ),
-        # 9. Denote forward 
         (
             "denote_forward",
             re.compile(rf'[Ww]e\s+denote\s+([A-Za-z]+(?:\s+[a-z]+){{0,6}})\s+by\s+{escaped_sym}', re.IGNORECASE),
@@ -517,7 +562,6 @@ def _respectively_sieve(text: str, symbols: list) -> Dict[str, str]:
     followed by "respectively", and maps s_i -> n_i in order.
     """
     results: Dict[str, str] = {}
-    # Find sentences containing "respectively"
     sentences = re.split(r'(?<=[.!?])\s+', text)
     symbol_set = set(symbols)
 
@@ -525,7 +569,6 @@ def _respectively_sieve(text: str, symbols: list) -> Dict[str, str]:
         if 'respectively' not in sentence.lower():
             continue
 
-        # Find which symbols appear in this sentence
         found_syms = []
         for sym in symbols:
             escaped = re.escape(sym)
@@ -536,8 +579,6 @@ def _respectively_sieve(text: str, symbols: list) -> Dict[str, str]:
         if len(found_syms) < 2:
             continue
 
-        # Extract the noun phrases after "are the" / "denote the" / "represent the"
-        # Pattern: "are the n1, n2, ..., nN, respectively"
         np_match = re.search(
             r'(?:are|denote|represent|indicate)\s+(?:the\s+)?(.+?),?\s*respectively',
             sentence,
@@ -547,7 +588,6 @@ def _respectively_sieve(text: str, symbols: list) -> Dict[str, str]:
             continue
 
         np_text = np_match.group(1)
-        # Split noun phrases by comma or "and"
         np_parts = re.split(r'\s*(?:,\s*(?:and\s+)?|(?:,\s+)?and\s+)', np_text)
         np_parts = [p.strip().rstrip('.,;:') for p in np_parts if p.strip()]
 
@@ -577,29 +617,25 @@ def extract_symbol_definitions_regex(
     if not full_text or not symbols:
         return results
 
-    # Normalize text (collapse whitespace, fix ligatures)
     text = full_text.translate(_LIGATURE_MAP)
     text = re.sub(r'(\w+)-\s*\n\s*(\w)', lambda m: m.group(1) + m.group(2), text)
     collapsed = re.sub(r'\s+', ' ', text)
 
-    # --- Respectively Sieve (handles multi-symbol definitions) ---
     resp_results = _respectively_sieve(collapsed, symbols)
     for sym, definition in resp_results.items():
         results[sym] = {
             "meaning": definition,
-            "description": None,  # Extract regex findings don't need additional description
+            "description": None,
             "source": "DIE",
         }
 
-    # --- Per-symbol pattern matching ---
     for sym in symbols:
         if sym in results:
-            continue  # Already resolved by respectively sieve
+            continue
 
         escaped = re.escape(sym)
         patterns = _build_symbol_patterns(escaped)
 
-        # Search the full collapsed text for this symbol's definition
         best_match = None
         for pattern_name, regex, group_idx in patterns:
             for m in regex.finditer(collapsed):
@@ -607,15 +643,15 @@ def extract_symbol_definitions_regex(
                 trimmed = _trim_noun_phrase(candidate)
                 if trimmed:
                     best_match = (pattern_name, trimmed)
-                    break  # Take first valid match from this pattern
+                    break
             if best_match:
-                break  # Take the first pattern class that matches
+                break
 
         if best_match:
             pattern_name, definition = best_match
             results[sym] = {
                 "meaning": definition,
-                "description": None,  # Extract regex findings don't need additional description
+                "description": None,
                 "source": "DIE",
             }
 
@@ -628,10 +664,15 @@ def find_full_form(
     local_context: Optional[str] = None,
     groq_api_key: Optional[str] = None, 
     use_local_llm: bool = False,
-    model: str = "gemma3:4b"
+    model: str = "gemma3:4b",
+    _regex_cache: Optional[Dict[str, str]] = None
 ) -> dict:
     try:
-        regex_map = extract_abbr_definitions_from_pdf(pdf_path)
+        if _regex_cache is not None:
+            regex_map = _regex_cache
+        else:
+            regex_map = extract_abbr_definitions_from_pdf(pdf_path)
+
         if abbr in regex_map:
             return {
                 "ans": regex_map[abbr],
@@ -724,7 +765,6 @@ def find_full_form(
 def find_symbol_meaning(symbol: str, context: str, pdf_path: str = "", groq_api_key: Optional[str] = None, use_local_llm: bool = False, _regex_cache: Optional[Dict[str, dict]] = None, model: str = "gemma3:4b") -> dict:
     try:
         if _regex_cache is not None and symbol in _regex_cache:
-            # Remove description if present
             result = _regex_cache[symbol]
             if isinstance(result, dict):
                 result = dict(result)
@@ -748,7 +788,7 @@ def find_symbol_meaning(symbol: str, context: str, pdf_path: str = "", groq_api_
                     return result
             except Exception:
                 pass
-
+        
         combined_context = ""
         if context:
             combined_context += "Local context where the symbol appears:\n" + context
@@ -809,3 +849,5 @@ Symbol: {symbol}
     except Exception:
         traceback.print_exc()
         return {"meaning": "NOT_FOUND", "source": "RAG"}
+
+

@@ -1,73 +1,73 @@
-# GLOSSVIS: Visual Glossary Annotations for Scientific Papers
+<h1 align="center"> GlossVis: Visual Glossary Annotations for Scientific Papers </h1>
 
-**GLOSSVIS** is an annotation system that embeds a visual glossary directly within PDF margins to support seamless, uninterrupted reading. It addresses the cognitive burden of resolve-by-search (context switching) for abbreviations, citations, and symbols in dense scientific documents.
+<h5 align="center"><em>Sunil Bishnoi, Arman Kashyap, Swapnil Mane, and Suman Kundu</em></h5>
 
-## Key Features
+## Introduction
 
-- **In-situ Margin Annotations**: Automatically injects structural clarifications (citations, abbreviations, symbols) directly adjacent to the trigger tokens in the PDF margins.
-- **Hybrid Extraction Pipeline**:
-    - **Phase 1: Deterministic Information Extraction (DIE)**: Prioritizes high-precision, document-grounded extraction for author-defined terms.
-    - **Phase 2: RAG-based SLM Inference**: Falls back to Retrieval-Augmented Generation using a Small Language Model (SLM) for implicitly defined or ambiguous terms.
-- **Calibrated Visual Encoding**:
-    - <span style="color:#10b981">●</span> **HIGH Confidence (Green)**: Verified author-defined terms (DIE-extracted).
-    - <span style="color:#f59e0b">≈</span> **MEDIUM Confidence (Orange)**: Model-inferred interpretations that passed structural validation (SLM-RAG with Initial-Letter Validation).
-    - **Uncertain Entries**: Low-confidence outputs are automatically discarded before rendering to prevent hallucinations.
-- **Interactive Viewer**: Supports confidence filtering, click-to-page navigation, and deep annotation search for paper exploration.
+**GlossVis** addresses the cognitive burden of scientific reading by embedding visual glossaries directly within PDF margins. By leveraging a dual-phase extraction pipeline (Deterministic Extraction and RAG-based Inference), it automates the resolution of citations, abbreviations, and symbols.
 
-## Repository Structure
-
-- `/src`: Core implementation (PDF parsing, resolution services, and metadata tracking).
-- `/src/viewer`: Frontend application for the web-based interactive viewer.
-- `/eval`: Evaluation pipeline, metrics calculation, and results analysis.
-- `/eval/results`: Raw execution logs and benchmark results.
-- `requirements.txt`: Environment dependencies.
-
-## Installation
+## Setup
 
 ```bash
-# Clone the repo
-git clone <anonymous-repo-url>
-cd glossvis
-
-# Install dependencies
 pip install -r requirements.txt
 ```
 
-## Usage
+### Implementation
 
-All functionality is accessed through the single root-level `start.py` script.
+The standalone core engine implementation can be found in [`src/engine/`](./src/engine/). It requires one of the ollama model to be downloaded locally
 
-### 1. Launch the Interactive Viewer (default)
-Point the viewer at a directory of annotated PDFs and their sidecar JSON files:
+### Annotation and Viewing
+
+- **Annotating a Paper**
+  To annotate a specific research paper (PDF):
+
+  ```bash
+  # Windows
+  .\scripts\annotate.bat path\to\paper.pdf
+
+  # Linux/Mac
+  bash ./scripts/annotate.sh path\to\paper.pdf
+  ```
+
+- **Interactive Viewer**
+  To launch the interactive dashboard:
+
+  ```bash
+  # Windows
+  .\scripts\view.bat
+
+  # Linux/Mac
+  bash ./scripts/view.sh
+  ```
+
+### Evaluation
+
+To run evaluation
+
 ```bash
-# Uses ./annotated_papers/ by default
-python start.py
+# Windows
+.\scripts\evaluate.bat
 
-# Custom directory and port
-python start.py --dir path/to/annotated_papers --port 8080
-```
-Then open `http://localhost:5000` in your browser (or the custom port).
-
-### 2. Annotate a PDF
-```bash
-# Interactive prompts (LLM backend + PDF path)
-python start.py annot
-
-# Non-interactive with a local Ollama LLM
-python start.py annot --pdf paper.pdf --local
-
-# Non-interactive with the GROQ cloud API
-python start.py annot --pdf paper.pdf --api --api-key YOUR_KEY
-```
-The annotated PDF and its sidecar JSON are written next to the input file. Pass the output directory to the viewer to explore results.
-
-### 3. Full help
-```bash
-python start.py --help
-python start.py annot --help
+# Linux/Mac
+bash ./scripts/evaluate.sh
 ```
 
-## Technical Details
+## Snippets
 
-GLOSSVIS preserves domain fidelity and reliability through:
-- **DIE-first Strategy**: Structural correctness by reading definitions exactly as written by authors.
+<p align="center">
+  <img src="./assets/viewer-overview.png" alt="Interactive viewer overview" width="900" />
+</p>
+<p align="center"><em>Interactive viewer overview with glossary sidebar and in-built paper reader.</em></p>
+
+<p align="center">
+  <img src="./assets/viewer-term-focus.png" alt="Interactive term highlight and definition panel" width="900" />
+</p>
+<p align="center"><em>Search terms, filter by confidence, and quickly jump to each term in the paper.</em></p>
+
+## Acknowledgements
+
+We gratitude to the following repositories for their wonderful works:
+
+- [PyMuPDF](https://github.com/pymupdf/PyMuPDF)
+- [LangChain](https://github.com/langchain-ai/langchain)
+- [Ollama](https://github.com/ollama/ollama)

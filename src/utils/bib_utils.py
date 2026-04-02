@@ -1,45 +1,13 @@
-"""
-title_year_extractor.py
-=======================
-Multi-step, regex-first title and year extractor for academic reference entries.
-
-Resolution pipeline (each stage returns early on title match):
-  Stage 1a – Quoted-title extraction
-  Stage 1b – Comma minimization heuristic
-  Stage 1c – Venue-keyword positional heuristic
-  Stage 1d – After-year positional heuristic
-  Stage 1e – AAAI / ACL hanging-indent style
-  Stage 1f – Numeric-only IEEE/short style
-  Stage 1g – Year-at-end comma style
-  Stage 1h – Dot segmentation
-  Stage 2  – SLM / Groq fallback
-
-Covers every format collected from the spec document:
-  • [n] IEEE/CVPR numeric with page tail        e.g. [23], [10]
-  • [n] short IEEE with quoted title            e.g. [4],[5],[6]
-  • [Abc+YY] alpha-key bracketed               e.g. [Bel+15], [Bro+16]
-  • Author, Year. Title. Venue. (AAAI)         e.g. Makridakis…1997
-  • Author Year Title Venue (ACL hanging)       e.g. Akbik…2018
-  • Author Year Title Venue (NeurIPS/short)     e.g. Abnar…2020
-  • Author et al. Title. arXiv…Year            e.g. [10] Chen et al.
-  • Author, Initial. Title. Venue, Year.        e.g. [1] Bengio…1994
-  • N. Surname, I.; Surname, I. Title. (MDPI)  e.g. 30. Liu, C.; Yang, L.;
-  • N. Surname, I., Surname, I.: Title. (LNCS) e.g. 1. Akrami, H., Aydore, S.:
-"""
-
 from __future__ import annotations
 
 import re
 from typing import Optional, Tuple
 
 
-# Year: 4-digit 19xx or 20xx, optionally followed by a letter suffix (2019a)
 _P_YEAR = re.compile(r'\b((?:19|20)\d{2})[a-z]?\b')
 
-# Quoted title: "…" or “…” with 10–200 chars inside (IEEE/ACM typeset titles)
 _P_QUOTED_TITLE = re.compile(r'["“]([^"“”]{10,200})["”]')
 
-# Venue-indicator keywords that terminate the title in positional heuristic
 _VENUE_KEYWORDS = re.compile(
     r'\b(?:'
     r'Proceedings|Proc\.|Journal\s+of|IEEE\s|ACM\s|In\s+Proc|'
@@ -52,38 +20,26 @@ _VENUE_KEYWORDS = re.compile(
     re.IGNORECASE,
 )
 
-# Alpha-key bracket: [Bel+15] or [Bro+16] — first author tag + 2-digit year
 _P_ALPHA_KEY = re.compile(r'^\[([A-Z][A-Za-z+\d]{1,8})\]\s*')
 
-# Numeric bracket: [23] or [4]
 _P_NUM_BRACKET = re.compile(r'^\[\d+\]\s*')
 
-# Numeric dot/paren prefix: "30. " or "30) " (IEEE/MDPI/APA numbered lists)
 _P_NUM_DOT = re.compile(r'^\d{1,3}[\.\)]\s*')
 
-# Trailing page/reference pointers: "3, 7" or "1, 2" at the very end
 _P_PAGE_TAIL = re.compile(r'[\s,]+\d+(?:\s*[,–\-]\s*\d+)*\s*$')
 
-# "et al." in various spellings
 _P_ET_AL = re.compile(r'\bet\s+al\.?', re.IGNORECASE)
 
-# DOI / URL suffix
 _P_DOI = re.compile(r'\bdoi\s*:\s*\S+|\bhttps?://\S+', re.IGNORECASE)
 
-# Sentence-ending period used as title terminator (not inside abbreviations)
 _P_SENT_PERIOD = re.compile(r'(?<![A-Z])\.(?!\s*[a-z]|\d)')
 
-# arXiv id
 _P_ARXIV = re.compile(r'arXiv\s+preprint\s+arXiv:\S+|CoRR,\s+abs/\S+', re.IGNORECASE)
 
-# Leading bracket garbage: "] " leftover when citation key is stripped from definition
 _P_LEADING_BRACKET_GARBAGE = re.compile(r'^\]\s*')
 
-# CrossRef / DOI badge sometimes prepended
 _P_CROSSREF_PREFIX = re.compile(r'^\[CrossRef\]\s*|\[PubMed\]\s*', re.IGNORECASE)
 
-# Secondary-entry contamination: ". [Author, year]" or ". [Author et al., year]"
-# embedded mid-text means two bibliography entries were concatenated in the block.
 _P_SECONDARY_ENTRY = re.compile(
     r'\.\s+\[([A-Z][^\]]{2,70}(?:19|20)\d{2}[a-z]?)\]'
 )
@@ -96,7 +52,6 @@ def _clean(text: str) -> str:
     PDF extractors often emit 'con- nected' (hyphen + space) for 'connected'.
     We heal these before any regex work.
     """
-    # Fix: "con- nected" → "connected"  (hyphen followed by space then word-char)
     text = re.sub(r'(\w)-\s+(\w)', r'\1\2', text)
     return re.sub(r'\s+', ' ', text).strip()
 
@@ -106,31 +61,22 @@ def _preprocess_entry(text: str, target_author: Optional[str] = None) -> str:
     Strip leading garbage and author prefix that appears in bibliography 
     definitions extracted from PDFs.
     """
-    # 1. Aggressive leading non-alpha cleanup as requested
     text = re.sub(r'^[^a-zA-Z\[]+', '', text.lstrip())
     
-    # 2. Strip standard garbage
     text = _P_LEADING_BRACKET_GARBAGE.sub('', text)
     text = _P_CROSSREF_PREFIX.sub('', text)
     
-    # 3. "Loop clean up": remove everything till the full stop after the author name
-    # We use the target_author hint if available, otherwise heuristics.
     if target_author:
-        # Look for target author (case-insensitive)
         m = re.search(re.escape(target_author), text, re.IGNORECASE)
         if m:
-            # Find the first period after this author match that resets the state
             period_m = re.search(r'\.\s+', text[m.end():])
             if period_m:
-                 # Slice from after the period
                  text = text[m.end() + period_m.end():]
 
-    # Fallback/Heuristic cleanup using the existing author-end detector
     author_end = _find_author_end(text)
-    if author_end and author_end < len(text) * 0.6: # Only if it's in the first 60%
+    if author_end and author_end < len(text) * 0.6:
         text = text[author_end:]
 
-    # Final leading non-alpha cleanup on the remaining text
     text = re.sub(r'^[^a-zA-Z]+', '', text.strip())
     return text.strip()
 
@@ -151,7 +97,6 @@ def _truncate_at_secondary_entry(text: str) -> str:
     """
     m = _P_SECONDARY_ENTRY.search(text, 5)
     if m:
-        # Truncate at the '.' that precedes the '['; keep the year from first entry.
         return text[:m.start()].strip().rstrip(' ')
     return text
 
@@ -194,7 +139,6 @@ def _is_plausible_title(s: str) -> bool:
         return False
     if len(words) < 2:
         return False
-    # Must contain at least one alphabetic word of length > 2
     if not any(w.isalpha() and len(w) > 2 for w in words):
         return False
     return True
@@ -215,12 +159,10 @@ def _looks_like_author_names_only(s: str) -> bool:
       This is a loose test — it does NOT fire on real titles that happen to
       start with multiple capitalised nouns.
     """
-    # Remove punctuation noise
     clean = re.sub(r'[(),;:\.]', ' ', s)
     words = [w for w in clean.split() if w]
     if not words:
         return True
-    # Count lowercase content words (length >= 4)
     low_content = sum(
         1 for w in words
         if w[0].islower() and len(w) >= 4
@@ -229,8 +171,7 @@ def _looks_like_author_names_only(s: str) -> bool:
                                'through', 'during', 'before', 'after', 'against'}
     )
     if low_content > 0:
-        return False  # has real lowercase content → it's a title
-    # All "content" words are capitalised — treat as names-only
+        return False
     return True
 
 
@@ -258,15 +199,11 @@ def _cut_at_sentence_boundary(candidate: str) -> str:
     for m in re.finditer(r'\.\s+(?=[A-Z])', candidate):
         start = m.start()
         before = candidate[:start]
-        # Identify the last non-space token before the period.
-        # Use \S+ (not ASCII-only) to handle accented surnames like M¨uhlenbernd.
         last_tok_m = re.search(r'(\S+)\s*$', before)
         if last_tok_m:
             tok = last_tok_m.group(1).strip('.,;:()')
-            # Skip: single uppercase letter = initial (e.g. "J.", "M.", "R.")
             if len(tok) == 1 and tok.isupper():
                 continue
-            # Skip: common abbreviations that are NOT sentence boundaries
             if tok.lower() in {'al', 'dr', 'mr', 'mrs', 'ms', 'prof',
                                 'sr', 'jr', 'vol', 'no', 'fig', 'eq',
                                 'sec', 'ref', 'dept', 'univ', 'est'}:
@@ -345,7 +282,6 @@ def _stage_1c_venue_keyword(entry: str) -> Optional[Tuple[str, str]]:
         title_candidate = candidate
 
     title_candidate = title_candidate.strip().rstrip('.,;:')
-    # Remove trailing " In" that leaks from "... title. In Proceedings..."
     title_candidate = re.sub(r'\s+[Ii]n$', '', title_candidate).strip().rstrip('.,;:')
     title_candidate = _cut_at_sentence_boundary(title_candidate)
     if _is_plausible_title(title_candidate):
@@ -368,14 +304,12 @@ def _find_author_end(text: str) -> Optional[int]:
     """
     clean = re.sub(r'arXiv:\S+|CoRR,\s+abs/\S+', '', text, flags=re.IGNORECASE)
 
-    # Matches at least two "Surname, Initial(s);" groups (MDPI / Elsevier style).
     m0 = re.match(
         r'^(?:[A-Z\u00C0-\u024F][A-Za-z\u00C0-\u024F\-\']+,\s*'
         r'[A-Z](?:\.[A-Z])*\.?\s*(?:;\s*)){2,}',
         text
     )
     if m0:
-        # Try to consume the trailing "Surname, I. " (last author, no semicolon)
         tail = re.match(
             r'[A-Z\u00C0-\u024F][A-Za-z\u00C0-\u024F\-\']+,\s*'
             r'[A-Z](?:\.[A-Z])*\.\s+',
@@ -385,11 +319,9 @@ def _find_author_end(text: str) -> Optional[int]:
             end_pos = m0.end() + tail.end()
             if end_pos < len(text) and (text[end_pos].isupper() or text[end_pos].isdigit()):
                 return end_pos
-        # Fallback: the semicolon block itself ends at a capital
         if m0.end() < len(text) and text[m0.end()].isupper():
             return m0.end()
 
-    # Pattern: one or more "Surname, I.," groups terminated by ": "
     m0b = re.match(
         r'^(?:[A-Z\u00C0-\u024F][A-Za-z\u00C0-\u024F\-\']+,\s*'
         r'[A-Z](?:\.[A-Z]\.?)*\.?\s*,?\s*)+:\s+',
@@ -423,12 +355,8 @@ def _find_author_end(text: str) -> Optional[int]:
         rest = text[m.start() + 2:]
         next_word_m = re.match(r'([A-Za-z\-\']+)', rest)
         next_word = next_word_m.group(1) if next_word_m else ''
-        # Skip if next word is a single letter (another initial)
         if len(next_word) == 1:
             continue
-        # Skip if the last token before the period is a single uppercase letter.
-        # Use \S+ (not ASCII-only [A-Za-z]) so accented names like M¨uhlenbernd
-        # are matched in full and not split at the diacritic.
         last_tok_m = re.search(r'(\S+)\s*$', before)
         word_before = last_tok_m.group(1).strip('.,;:()') if last_tok_m else ''
         if len(word_before) == 1 and word_before.isupper():
@@ -440,8 +368,6 @@ def _find_author_end(text: str) -> Optional[int]:
     if m4:
         return m4.end()
 
-    # Use \S+ (not ASCII-only [A-Za-z]) so accented/unicode surnames like
-    # M¨uhlenbernd are matched fully and not confused with single initials.
     for m in re.finditer(r'\.\s+', text):
         after = text[m.end():]
         before = text[:m.start()].strip()
@@ -489,7 +415,7 @@ def _stage_1g_year_at_end(entry: str) -> Optional[Tuple[str, str]]:
     cleaned_body = re.sub(r'arXiv:\S+|CoRR,\s+abs/\S+', '', body, flags=re.IGNORECASE)
     ym = None
     for ym in _P_YEAR.finditer(cleaned_body):
-        pass  # walk to last
+        pass
     if ym is None:
         return None
 
@@ -512,15 +438,12 @@ def _stage_1g_year_at_end(entry: str) -> Optional[Tuple[str, str]]:
     if author_end is not None and author_end < len(candidate) - 10:
         title_candidate = candidate[author_end:].strip().lstrip('.,;: ')
     else:
-        #    period separator in the candidate, the text is likely a pure
-        #    author list with no title.  Return None so Stage 2 / SLM fires.
         if '.' not in candidate:
             return None
         title_candidate = candidate
 
     title_candidate = title_candidate.strip().rstrip('.,;:,')
     title_candidate = _cut_at_sentence_boundary(title_candidate)
-    #    capitalised, no real lowercase content words) it's not a title ───────
     if _looks_like_author_names_only(title_candidate):
         return None
 
@@ -588,9 +511,9 @@ def _stage_1e_aaai_acl(entry: str) -> Optional[Tuple[str, str]]:
     """
     body = _clean(entry)
     if body.startswith('['):
-        return None  # handled by bracketed stages
+        return None
 
-    return _stage_1d_after_year(body)  # delegate; same logic applies
+    return _stage_1d_after_year(body)
 
 
 
@@ -606,10 +529,10 @@ def _stage_1f_numeric_short(entry: str) -> Optional[Tuple[str, str]]:
     """
     body, prefix = _strip_prefix(entry)
     if not prefix:
-        return None  # only fires for numeric/alpha-key styles
+        return None
 
     body = _strip_page_tail(_strip_doi(body))
-    year = _find_year(body)  # may be None for truncated entries
+    year = _find_year(body)
 
     author_end = _find_author_end(body)
     remainder = body[author_end:].lstrip('.,; ') if author_end else body
@@ -643,25 +566,19 @@ def _stage_1b_comma_minimization(entry: str) -> Optional[Tuple[str, str]]:
     2. Candidate must have least number of commas (less than 2).
     3. Loop clean up done before (in preprocess).
     """
-    # We split on any period followed by space
     segments = [s.strip() for s in re.split(r'\.\s+', entry) if s.strip()]
     
-    # Filter for segments with < 2 commas
     candidates = [s for s in segments if s.count(',') < 2]
     if not candidates:
         return None
         
-    # Find top two longest sentences from the filtered candidates
     candidates.sort(key=len, reverse=True)
     top_2 = candidates[:2]
     
-    # Use the one with the least number of commas
     best = min(top_2, key=lambda s: s.count(','))
     
-    # Final cleanup of leading non-alpha noise on the selected title
     best = re.sub(r'^[^a-zA-Z]+', '', best).strip()
     
-    # Ensure no internal full stops (already true from split, but keep clean)
     best = best.replace('.', '')
     
     year = _find_year(entry)
@@ -781,7 +698,7 @@ def _stage_2_slm_fallback(
     Returns {"title": str, "year": str} or None.
     """
     try:
-        from . import definitions as _defs
+        from ..engine import resolver as _defs
         res = _defs.extract_title_year_from_reference(
             entry_text,
             groq_api_key=groq_api_key,
@@ -796,8 +713,6 @@ def _stage_2_slm_fallback(
 
 
 if __name__ == "__main__":
-    # (entry_text, expected_title_substring_or_None, expected_year)
-    # expected_title=None → entry has no extractable title; SLM must handle it
     _CASES = [
         ("[23] Jun Fu, Jing Liu, Haijie Tian, Yong Li, Yongjun Bao, Zhiwei Fang, and Hanqing Lu. "
          "Dual attention network for scene segmentation. In Proceedings of the IEEE Conference "

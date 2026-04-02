@@ -1,24 +1,5 @@
-"""
-GlossVis entry point.
-
-Usage
------
-  # Launch the interactive viewer (default mode):
-  python start.py
-  python start.py --dir ./annotated_papers   # custom directory
-  python start.py --port 8080                # custom port
-
-  # Annotate a PDF (CLI mode):
-  python start.py annot --pdf paper.pdf
-  python start.py annot --pdf paper.pdf --local      # use local Ollama LLM
-  python start.py annot --pdf paper.pdf --api-key sk-...
-
-Run `python start.py --help` or `python start.py annot --help` for full options.
-"""
-
 import os
 
-# Suppress noisy ML framework output before any imports
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
 os.environ.setdefault("TF_ENABLE_ONEDNN_OPTS", "0")
 os.environ.setdefault("GRPC_VERBOSITY", "ERROR")
@@ -36,18 +17,13 @@ import argparse
 from pathlib import Path
 from typing import Union, Optional, List, Dict
 
-ROOT = Path(__file__).resolve().parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-
-# ───────────────────────────────────────────────────────────────────────────
-# Viewer  (default mode)
-# ───────────────────────────────────────────────────────────────────────────
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 def cmd_view(args: argparse.Namespace) -> None:
     """Launch the Flask-based interactive viewer."""
-    from src.services.interactive_viewer import launch_viewer
+    from src.viewer.app import launch_viewer
 
     annotated_dir = Path(args.dir).resolve()
     if not annotated_dir.exists():
@@ -57,14 +33,9 @@ def cmd_view(args: argparse.Namespace) -> None:
     pdfs = list(annotated_dir.glob("*.pdf"))
     if not pdfs:
         print(f"[warn] No annotated PDFs found in: {annotated_dir}")
-        print("  Run  python start.py annot --pdf <paper.pdf>  first.")
+        print("  Run  python src/start.py annot --pdf <paper.pdf>  first.")
 
     launch_viewer(str(annotated_dir), port=args.port, open_browser=not args.no_browser)
-
-
-# ───────────────────────────────────────────────────────────────────────────
-# Annotator  (CLI mode)
-# ───────────────────────────────────────────────────────────────────────────
 
 CONFIG_FILE = Path.home() / ".glosser_config"
 
@@ -81,20 +52,6 @@ def _load_api_key() -> Optional[str]:
     return None
 
 
-STEPS = [
-    "Scaling PDF pages",
-    "Building references database",
-    "Annotating references",
-    "Scanning for abbreviations",
-    "Looking up full forms",
-    "Annotating abbreviations",
-    "Scanning for symbols",
-    "Extracting symbol meanings",
-    "Annotating symbols",
-    "Saving annotated PDF",
-]
-
-
 def _make_progress():
     from rich.progress import (
         Progress, SpinnerColumn, BarColumn, TextColumn, TimeElapsedColumn,
@@ -103,7 +60,13 @@ def _make_progress():
     return Progress(
         SpinnerColumn(),
         TextColumn("[bold cyan]{task.description}"),
-        BarColumn(bar_width=36),
+        BarColumn(
+            bar_width=36,
+            style="grey35",
+            complete_style="bold cyan",
+            finished_style="bold cyan",
+            pulse_style="cyan",
+        ),
         TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
         TimeElapsedColumn(),
         console=Console(),
@@ -114,9 +77,9 @@ def _make_progress():
 async def _run_annotate(args: argparse.Namespace) -> None:
     from rich.console import Console
     from rich.panel import Panel
-    from rich.prompt import Prompt, Confirm
+    from rich.prompt import Prompt
 
-    from src.main import annotate
+    from src.engine.main import annotate
 
     console = Console()
 
@@ -130,24 +93,10 @@ async def _run_annotate(args: argparse.Namespace) -> None:
     )
     console.print()
 
-    use_local_llm: Optional[bool] = args.local  # True / False / None
+    use_local_llm: bool = args.local
     groq_api_key: Optional[str] = args.api_key
 
-    if use_local_llm is None and not groq_api_key:
-        use_local_llm = Confirm.ask(
-            "Do you want to use the local LLM? (Say No to use GROQ API key)"
-        )
-        if not use_local_llm:
-            groq_api_key = _load_api_key()
-            if groq_api_key:
-                console.print("[green]✓[/green] Using saved GROQ API key.")
-            else:
-                groq_api_key = Prompt.ask(
-                    "[bold]Enter your GROQ API key[/bold]", password=True, console=console
-                )
-                _save_api_key(groq_api_key)
-                console.print("[green]✓[/green] API key saved for future use.")
-    elif use_local_llm:
+    if use_local_llm:
         console.print("[yellow]![/yellow] Using local Ollama LLM.")
     else:
         if not groq_api_key:
@@ -174,16 +123,14 @@ async def _run_annotate(args: argparse.Namespace) -> None:
     progress = _make_progress()
     with progress:
         task_ids: dict[str, int] = {}
-        for step in STEPS:
-            tid = progress.add_task(step, total=100, visible=False)
-            task_ids[step] = tid
 
         current_step: List[Optional[str]] = [None]
 
         def on_progress(step: str, done: int, total: int) -> None:
             tid = task_ids.get(step)
             if tid is None:
-                return
+                tid = progress.add_task(step, total=100, visible=True)
+                task_ids[step] = tid
             if current_step[0] and current_step[0] != step:
                 progress.update(task_ids[current_step[0]], completed=100, visible=True)
             current_step[0] = step
@@ -213,7 +160,7 @@ async def _run_annotate(args: argparse.Namespace) -> None:
             f"[bold green]✓ Done![/bold green]  Added [bold]{annotations_added}[/bold] annotation(s).\n"
             f"[dim]Saved to:[/dim] [cyan]{out_path}[/cyan]\n\n"
             f"[dim]Launch the viewer with:[/dim]  "
-            f"[bold]python start.py --dir \"{Path(out_path).parent}\"[/bold]",
+            f"[bold]python src/start.py --dir \"{Path(out_path).parent}\"[/bold]",
             border_style="green",
             padding=(0, 2),
         )
@@ -223,23 +170,17 @@ async def _run_annotate(args: argparse.Namespace) -> None:
 def cmd_annot(args: argparse.Namespace) -> None:
     asyncio.run(_run_annotate(args))
 
-
-# ───────────────────────────────────────────────────────────────────────────
-# Argument parsing
-# ───────────────────────────────────────────────────────────────────────────
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="start.py",
+        prog="src/start.py",
         description=(
             "GlossVis – Visual Glossary Annotations for Scientific Papers\n\n"
             "Default mode  : launches the interactive viewer.\n"
-            "Annotate mode : 'python start.py annot --pdf paper.pdf'"
+            "Annotate mode : 'python src/start.py annot --pdf paper.pdf'"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
 
-    # ── Viewer options (top-level / default mode) ──────────────────────────
     viewer_group = parser.add_argument_group("Viewer options (default mode)")
     viewer_group.add_argument(
         "--dir",
@@ -263,10 +204,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Do not open the browser automatically.",
     )
 
-    # ── Subcommands ────────────────────────────────────────────────────────
     subparsers = parser.add_subparsers(dest="command", metavar="COMMAND")
 
-    # annot sub-command
     ann_parser = subparsers.add_parser(
         "annot",
         help="Annotate a PDF with citations, abbreviations, and symbol definitions.",
@@ -279,8 +218,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--local",
         dest="local",
         action="store_true",
-        default=None,
-        help="Use a local Ollama LLM (gemma3:4b by default).",
+        default=True,
+        help="Use local Ollama LLM (default).",
     )
     llm_group.add_argument(
         "--api",
@@ -298,11 +237,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     return parser
 
-
-# ───────────────────────────────────────────────────────────────────────────
-# Main
-# ───────────────────────────────────────────────────────────────────────────
-
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
@@ -310,7 +244,6 @@ def main() -> None:
     if args.command == "annot":
         cmd_annot(args)
     else:
-        # Default: launch the viewer
         cmd_view(args)
 
 

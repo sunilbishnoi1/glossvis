@@ -1,17 +1,51 @@
 import pymupdf
 import re
-from typing import List, Optional, Dict, Tuple
-from . import definitions
-from . import title_year_extractor
+import threading
+from typing import List, Optional, Dict, Tuple, Callable
+from . import resolver as definitions
+from ..utils import bib_utils as title_year_extractor
 
 from PIL import Image
 import io
 
 try:
     from pix2tex.cli import LatexOCR
-    latex_ocr_model = LatexOCR()
 except Exception:
-    latex_ocr_model = None
+    LatexOCR = None
+
+latex_ocr_model = None
+_latex_ocr_initialized = False
+_latex_ocr_lock = threading.Lock()
+
+
+def prepare_ocr_model(progress_callback: Optional[Callable[[int, int], None]] = None):
+    """Lazily initialize pix2tex OCR model on demand.
+
+    This avoids long first-run model downloads at import time, which looked
+    like the CLI was stuck before Rich progress could render.
+    """
+    global latex_ocr_model, _latex_ocr_initialized
+
+    if _latex_ocr_initialized:
+        if progress_callback:
+            progress_callback(1, 1)
+        return latex_ocr_model
+
+    with _latex_ocr_lock:
+        if not _latex_ocr_initialized:
+            if progress_callback:
+                progress_callback(0, 1)
+            if LatexOCR is not None:
+                try:
+                    latex_ocr_model = LatexOCR()
+                except Exception:
+                    latex_ocr_model = None
+            _latex_ocr_initialized = True
+
+    if progress_callback:
+        progress_callback(1, 1)
+
+    return latex_ocr_model
 
 
 _NUMERIC_CITATION_PATTERN = re.compile(r'\[\s*(\d{1,3})\s*\]')
@@ -138,7 +172,6 @@ def _extract_author_year_entries(doc: pymupdf.Document, references_page: int) ->
             if lowered in ["references", "bibliography"]: 
                 continue
             
-            # Check for section headers that indicate end of references
             if len(text) < 80:
                  has_stop = False
                  for w in stop_words:
@@ -183,11 +216,9 @@ def _extract_author_year_entries(doc: pymupdf.Document, references_page: int) ->
                             elif p and _is_plausible_reference(p):
                                 entries.append(p)
                     else:
-                        # Single block — treat as one entry
                         if _is_plausible_reference(clean_text):
                             entries.append(clean_text)
             else:
-                # For non-bracketed blocks, validate they look like references
                 clean_text = text.replace('\n', ' ')
                 if _is_plausible_reference(clean_text):
                     entries.append(clean_text)
@@ -213,20 +244,17 @@ def build_references_db(doc: pymupdf.Document, groq_api_key: Optional[str] = Non
     to_process_refs = []
 
     for i, entry in enumerate(all_entries):
-        # 1. Try to find a numeric index: [n] or n. or n)
         num_match = re.search(r"^\s*\[?(\d+)[\.\]\)]", entry[:20])
         if num_match:
             idx = int(num_match.group(1))
             to_process_refs.append({"id": f"num_{idx}", "text": entry})
             continue
 
-        # 2. Try alpha-key [Bel+15] — before author-year so the tag is preserved
         alpha_match = _ALPHA_CITATION_PATTERN.match(entry)
         if alpha_match:
             to_process_refs.append({"id": f"alpha_{alpha_match.group(1)}", "text": entry})
             continue
 
-        # 3. Try author-year
         ay = _extract_author_year_from_entry(entry)
         if ay:
             to_process_refs.append({"id": f"ay_{ay[0]}_{ay[1]}", "text": entry, "target_author": ay[0], "target_year": ay[1]})
@@ -315,8 +343,6 @@ def build_references_db(doc: pymupdf.Document, groq_api_key: Optional[str] = Non
                     slm_resolved_count += 1
                     res["source"] = "slm"
 
-            # Always attach the raw bibliography text to the stored result so
-            # callers can access the original, untouched reference string.
             stored = None
             if res:
                 try:
@@ -436,7 +462,6 @@ def find_references(doc: pymupdf.Document, progress_callback: Optional[callable]
 
                 for match in _NUMERIC_CITATION_PATTERN.finditer(full_line_text):
                     mstart = match.start()
-                    # find the span that contains the start of the match (fallback to first span)
                     use_span = None
                     for (s_start, s_end, s_obj) in cum:
                         if s_start <= mstart < s_end:
@@ -592,23 +617,19 @@ def find_abbreviations(doc: pymupdf.Document, progress_callback: Optional[callab
         """Expands context equally from left and right until target_len is met."""
         total_text_len = len(full_doc_text)
         
-        # If the whole doc is shorter than target, just return the whole doc
         if total_text_len <= target_len:
             return full_doc_text.strip()
 
-        # Calculate how much padding we need total
         padding_needed = target_len - match_len
         side_padding = padding_needed // 2
         
         start = global_idx - side_padding
         end = global_idx + match_len + side_padding
         
-        # Adjust for start-of-doc overflow
         if start < 0:
             end += abs(start)
             start = 0
             
-        # Adjust for end-of-doc overflow
         if end > total_text_len:
             start -= (end - total_text_len)
             end = total_text_len
@@ -632,13 +653,11 @@ def find_abbreviations(doc: pymupdf.Document, progress_callback: Optional[callab
         for block_idx, block in enumerate(blocks):
             if "lines" not in block: continue
 
-            # Skip headers/footers based on Y coordinates
             if block["bbox"][1] < 30 or block["bbox"][3] > page_height - 30:
                 continue
 
             global_block_start = block_offsets.get((page_idx, block_idx), 0)
             
-            # We track the offset within the block manually to sync with global map
             current_block_offset = 0
             for line_idx, line in enumerate(block["lines"]):
                 for span in line["spans"]:
@@ -676,9 +695,8 @@ def find_symbols(doc: pymupdf.Document, progress_callback: Optional[callable] = 
             
             b_text = "".join(span["text"] for line in block["lines"] for span in line["spans"])
             block_offsets[(p_idx, b_idx)] = len(full_doc_text)
-            full_doc_text += b_text + " " # Adding space to separate blocks
+            full_doc_text += b_text + " "
             
-    # --- 2. UPDATED CONTEXT FUNCTION ---
     def _get_symbol_context(global_index: int, target_len: int = 700) -> str:
         """Extracts context from the full document text around a global index."""
         if global_index < 0:
@@ -687,27 +705,23 @@ def find_symbols(doc: pymupdf.Document, progress_callback: Optional[callable] = 
         total_len = len(full_doc_text)
         half_len = target_len // 2
         
-        # Calculate initial bounds
         start = global_index - half_len
         end = global_index + half_len
         
-        # Adjust if we hit the start of the document
         if start < 0:
             end = min(total_len, end + abs(start))
             start = 0
             
-        # Adjust if we hit the end of the document
         if end > total_len:
             start = max(0, start - (end - total_len))
             end = total_len
             
         return full_doc_text[start:end].strip()
 
-    # Patterns and Constants (unchanged)
     unicode_pattern = re.compile(r'[\u0370-\u03FF\u2200-\u22FF\u2A00-\u2AFF\u2070-\u209F]+')
     latex_symbol_pattern = re.compile(r'\\[a-zA-Z]+|[a-zA-Z](?:_[a-zA-Z0-9]+|\^[a-zA-Z0-9]+)')
-    _LATEX_NON_SYMBOLS = {'\\text', '\\begin', '\\end', '\\frac', '\\left', '\\right', '\\mathbf'} # ... etc
-    _COMMON_SYMBOLS = {'=', '+', '-', '*', '/', '(', ')'} # ... etc
+    _LATEX_NON_SYMBOLS = {'\\text', '\\begin', '\\end', '\\frac', '\\left', '\\right', '\\mathbf'}
+    _COMMON_SYMBOLS = {'=', '+', '-', '*', '/', '(', ')'}
 
     for page_idx, page in enumerate(doc):
         if progress_callback:
@@ -724,21 +738,17 @@ def find_symbols(doc: pymupdf.Document, progress_callback: Optional[callable] = 
 
             if 'is_equation' in locals() and latex_ocr_model:
                 try:
-                    # Build a rect from the block bbox and render a cropped pixmap
                     try:
                         rect = pymupdf.Rect(block["bbox"])
                     except Exception:
-                        # Fallback: unpack coords to Rect
                         rect = pymupdf.Rect(block["bbox"][0], block["bbox"][1], block["bbox"][2], block["bbox"][3])
 
-                    # Try using a small zoom for better OCR quality; fall back if Matrix missing
                     try:
                         matrix = pymupdf.Matrix(2, 2)
                         pix = page.get_pixmap(matrix=matrix, clip=rect)
                     except Exception:
                         pix = page.get_pixmap(clip=rect)
 
-                    # Convert pixmap to a PNG bytes buffer and open as PIL Image
                     img_bytes = pix.tobytes("png")
                     img = Image.open(io.BytesIO(img_bytes)).convert("RGB")
 
@@ -746,7 +756,6 @@ def find_symbols(doc: pymupdf.Document, progress_callback: Optional[callable] = 
                     found_latex_symbols = latex_symbol_pattern.findall(latex_text)
 
                     for sys_match in set(found_latex_symbols):
-                        # Basic filtering: skip common LaTeX commands/non-symbols
                         if sys_match in _LATEX_NON_SYMBOLS:
                             continue
                         if sys_match in _COMMON_SYMBOLS:
@@ -758,7 +767,7 @@ def find_symbols(doc: pymupdf.Document, progress_callback: Optional[callable] = 
                         if idx_in_block != -1:
                             g_idx = global_block_start + idx_in_block
                         else:
-                            g_idx = global_block_start # Fallback to block start
+                            g_idx = global_block_start
                             
                         symbols.append({
                             "text": sys_match,
@@ -772,7 +781,6 @@ def find_symbols(doc: pymupdf.Document, progress_callback: Optional[callable] = 
                 except Exception:
                     pass
 
-            # --- UNICODE SYMBOL EXTRACTION ---
             current_local_offset = 0
             for line_idx, line in enumerate(block["lines"]):
                 for span in line["spans"]:
@@ -782,7 +790,6 @@ def find_symbols(doc: pymupdf.Document, progress_callback: Optional[callable] = 
                         if sym_text in _RESERVED_OPERATORS:
                             continue
                         elif sym_text and sym_text not in _COMMON_SYMBOLS:
-                            # Calculate global index: Block start + line/span offset + match start
                             global_sym_index = global_block_start + current_local_offset + match.start()
                             
                             symbols.append({
