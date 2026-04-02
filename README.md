@@ -55,12 +55,12 @@ bash ./scripts/evaluate.sh
 ## Snippets
 
 <p align="center">
-  <img src="./assets/overview.png" alt="Interactive viewer overview" width="900" />
+  <img src="https://anonymous.4open.science/r/glossvis-07F3/assets/overview.png" alt="Interactive viewer overview" width="900" />
 </p>
 <p align="center"><em>Interactive viewer overview with glossary sidebar and in-built paper reader.</em></p>
 
 <p align="center">
-  <img src="./assets/term-focus.png" alt="Interactive term highlight and definition panel" width="900" />
+  <img src="https://anonymous.4open.science/r/glossvis-07F3/assets/term-focus.png" alt="Interactive term highlight and definition panel" width="900" />
 </p>
 <p align="center"><em>Search terms, filter by confidence, and quickly jump to each term in the paper.</em></p>
 
