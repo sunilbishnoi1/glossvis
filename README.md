@@ -1,9 +1,5 @@
 <h1 align="center"> GlossVis: Visual Glossary Annotations for Scientific Papers </h1>
 
-<h5 align="center"><em>Sunil Bishnoi, Arman Kashyap, Swapnil Mane, and Suman Kundu</em></h5>
-
-## Introduction
-
 **GlossVis** addresses the cognitive burden of scientific reading by embedding visual glossaries directly within PDF margins. By leveraging a dual-phase extraction pipeline (Deterministic Extraction and RAG-based Inference), it automates the resolution of citations, abbreviations, and symbols.
 
 ## Setup
